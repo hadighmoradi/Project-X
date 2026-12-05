@@ -5023,6 +5023,11 @@ X64PersistentFlowXmmValidationResult validate_x64_persistent_flow_xmm_edge_captu
                 value.type_name.empty() || value.canonical_home_slot_index == 0xffffffffU ||
                 !source_binding_ids.insert(value.flow_variable_id).second)
                 return fail("Persistent Flow-XMM value identity or canonical HomeSlot evidence is incomplete/duplicated");
+            const bool type_is_floating = is_float_type(value.type_name);
+            if ((value.register_class != NativeRegisterClass::GeneralPurpose &&
+                 value.register_class != NativeRegisterClass::FloatingPoint) ||
+                type_is_floating != (value.register_class == NativeRegisterClass::FloatingPoint))
+                return fail("Persistent Flow-XMM source type is inconsistent with its NativeRegisterClass");
             if (value.active_location_is_register) {
                 if (value.physical_register_index >= 16U ||
                     value.active_home_slot_index != InvalidNativeX64HomeSlot)

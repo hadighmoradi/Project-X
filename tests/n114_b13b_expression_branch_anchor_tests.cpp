@@ -602,6 +602,34 @@ void test_c14_prefix_then_real_g2_rebases_nonempty_gp_occupancy() {
     require(!validate_x64_persistent_flow_xmm_edge_captures(
         graph.expression_controls, graph.edges, anchors, corrupted, 0U).succeeded,
         "C14 persistent Flow-XMM validator accepted a corrupted physical-register payload");
+
+    auto mismatched_type = persistent;
+    for (auto& capture : mismatched_type) {
+        const auto value = std::find_if(capture.live_values.begin(), capture.live_values.end(),
+            [](const X64PersistentFlowXmmLiveValue& candidate) {
+                return candidate.binding_name == "total";
+            });
+        require(value != capture.live_values.end(),
+            "C14 could not find total while preparing the source type/register-class corruption");
+        value->type_name = "int";
+    }
+    require(!validate_x64_persistent_flow_xmm_edge_captures(
+        graph.expression_controls, graph.edges, anchors, mismatched_type, 0U).succeeded,
+        "C14 persistent Flow-XMM validator accepted a FloatingPoint binding mislabeled as int");
+
+    auto invalid_register_class = persistent;
+    for (auto& capture : invalid_register_class) {
+        const auto value = std::find_if(capture.live_values.begin(), capture.live_values.end(),
+            [](const X64PersistentFlowXmmLiveValue& candidate) {
+                return candidate.binding_name == "total";
+            });
+        require(value != capture.live_values.end(),
+            "C14 could not find total while preparing the invalid register-class corruption");
+        value->register_class = static_cast<NativeRegisterClass>(0xffU);
+    }
+    require(!validate_x64_persistent_flow_xmm_edge_captures(
+        graph.expression_controls, graph.edges, anchors, invalid_register_class, 0U).succeeded,
+        "C14 persistent Flow-XMM validator accepted an invalid NativeRegisterClass enum value");
 }
 
 void test_c15_occupancy_validator_fails_closed_on_missing_duplicate_and_payload_corruption() {
