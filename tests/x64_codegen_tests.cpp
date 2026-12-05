@@ -112,6 +112,21 @@ void compile_four_arg_and_external_case(std::size_t index) {
         }), "external function call must preserve an undefined COFF function symbol");
 }
 
+void reject_public_codegen_non_pointer_dereference() {
+    const auto invalid = parse_unit(
+        "module Guard;\n"
+        "public function Main(bool flag) { bool value = *flag; }\n");
+    const auto result = compile_x64_coff_object(
+        invalid, X64CodegenOptions{"n48-semantic-validation-guard", make_coff_x86_64_object_target()});
+    n48_require(!result.succeeded(),
+                "public object codegen must reject invalid dereference before emitting an object");
+    n48_require(std::any_of(result.diagnostics.begin(), result.diagnostics.end(), [](const Diagnostic& diagnostic) {
+        return diagnostic.code == "XSEM0037";
+    }), "public object codegen must preserve the XSEM0037 semantic diagnostic");
+    n48_require(result.object_bytes.empty() && result.native_object.object_file.sections.empty(),
+                "invalid source must not produce object bytes or sections");
+}
+
 void reject_unsupported_case(std::size_t index) {
     const auto float_unit = parse_unit("module FloatSmoke; public function Main() returns double { double value = 1.5; return value + 2.5; }");
     const auto float_result = compile_x64_coff_object(float_unit, X64CodegenOptions{"n48_float_extension_" + std::to_string(index), make_coff_x86_64_object_target()});
@@ -134,6 +149,8 @@ void reject_unsupported_case(std::size_t index) {
 } // namespace
 
 void run_x64_codegen_tests(int& passed, int& failed) {
+    n48_case("N48F_semantic_validation_is_mandatory_for_public_codegen",
+             reject_public_codegen_non_pointer_dereference, passed, failed);
     for (std::size_t index = 0U; index < 400U; ++index) {
         n48_case("N48A_literal_" + std::to_string(index), [index] { compile_literal_case(index); }, passed, failed);
         n48_case("N48B_call_arithmetic_" + std::to_string(index), [index] { compile_call_arithmetic_case(index); }, passed, failed);
