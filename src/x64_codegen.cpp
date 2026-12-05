@@ -137,7 +137,8 @@ public:
              std::vector<X64FlowEmitterAnchor>& flow_anchors,
              std::vector<X64FlowBranchAnchor>& flow_branch_anchors,
              std::vector<X64ExpressionBranchAnchor>& flow_expression_branch_anchors,
-             std::vector<X64ExpressionEdgeOccupancyCapture>& flow_expression_edge_occupancy_captures) {
+             std::vector<X64ExpressionEdgeOccupancyCapture>& flow_expression_edge_occupancy_captures,
+             std::vector<X64PersistentFlowXmmEdgeCapture>& persistent_flow_xmm_edge_captures) {
         diagnostics_ = &diagnostics;
         if (!supported_function_signature()) return false;
         if (!function_.body) {
@@ -305,6 +306,8 @@ public:
             !audit_n113_flow_edge_bundle_eligibility()) return false;
         if (!finalize_flow_expression_branch_anchors(flow_expression_branch_anchors)) return false;
         if (!finalize_flow_expression_edge_occupancy_captures(flow_expression_edge_occupancy_captures)) return false;
+        if (options_.capture_n114_persistent_flow_xmm_expression_edges &&
+            !finalize_persistent_flow_xmm_edge_captures(persistent_flow_xmm_edge_captures)) return false;
 
         if (prologue_end_offset_ == 0U || prologue_end_offset_ > 255U) {
             add_diag(*diagnostics_, "XN88C0001", "Win64 prologue exceeds the UNWIND_INFO v1 byte-sized prologue limit", function_.span);
@@ -439,6 +442,8 @@ private:
     std::vector<X64ExpressionBranchAnchor> emitted_flow_expression_branch_anchors_;
     std::set<FlowEdgeId> recorded_flow_expression_occupancy_edge_ids_;
     std::vector<X64ExpressionEdgeOccupancyCapture> emitted_flow_expression_edge_occupancy_captures_;
+    std::set<FlowEdgeId> recorded_persistent_flow_xmm_edge_ids_;
+    std::vector<X64PersistentFlowXmmEdgeCapture> emitted_persistent_flow_xmm_edge_captures_;
     std::map<std::size_t, NativeRegisterLocation> local_register_locations_;
     NativeRegisterVariableHomePlan flow_home_plan_;
     NativeRegisterAllocationResult persistent_register_allocation_;
@@ -895,6 +900,196 @@ private:
         capture.xmm_depth = static_cast<std::uint32_t>(capture.xmm_stack_order.size());
         capture.capture_complete = true;
         emitted_flow_expression_edge_occupancy_captures_.push_back(std::move(capture));
+        return !options_.capture_n114_persistent_flow_xmm_expression_edges ||
+            record_persistent_flow_xmm_edge_capture(expression, edge, capture_site);
+    }
+
+    bool record_persistent_flow_xmm_edge_capture(
+        const Expression& expression, const FlowEdge& edge, X64ExpressionEdgeCaptureSite capture_site) {
+        if (!diagnostics_->empty()) return false;
+        if (flow_function_ == nullptr || flow_allocation_ == nullptr ||
+            !flow_allocation_->liveness.succeeded || !flow_allocation_->liveness.converged ||
+            !flow_machine_location_plan_.succeeded ||
+            flow_allocation_->liveness.blocks.size() != flow_function_->register_ir.blocks.size()) {
+            add_diag(*diagnostics_, "XN114P0001",
+                "persistent Flow-XMM capture requires complete CFG liveness and Machine Location data", edge.span);
+            return false;
+        }
+        if (!edge.machine_emission_required ||
+            !recorded_persistent_flow_xmm_edge_ids_.insert(edge.id).second) {
+            add_diag(*diagnostics_, "XN114P0002",
+                "persistent Flow-XMM capture edge is not machine-emitted or was recorded more than once", edge.span);
+            return false;
+        }
+        const auto expression_id = flow_expression_ids_by_ast_.find(&expression);
+        if (expression_id == flow_expression_ids_by_ast_.end() ||
+            edge.expression_id != expression_id->second || edge.domain != FlowEdgeDomain::Expression) {
+            add_diag(*diagnostics_, "XN114P0003",
+                "persistent Flow-XMM capture does not match the exact Expression/AST identity", edge.span);
+            return false;
+        }
+        if (edge.from_block_id >= flow_allocation_->liveness.blocks.size() ||
+            edge.to_block_id >= flow_allocation_->liveness.blocks.size() ||
+            edge.from_block_id >= flow_function_->register_ir.blocks.size() ||
+            edge.to_block_id >= flow_function_->register_ir.blocks.size() ||
+            flow_function_->register_ir.blocks[edge.from_block_id].id != edge.from_block_id ||
+            flow_function_->register_ir.blocks[edge.to_block_id].id != edge.to_block_id) {
+            add_diag(*diagnostics_, "XN114P0004",
+                "persistent Flow-XMM capture FlowBlockId is not a stable Native CFG vector index", edge.span);
+            return false;
+        }
+        const X64PersistentFlowXmmSnapshotSource snapshot_source =
+            (edge.kind == FlowEdgeKind::ExpressionEvaluateRhs ||
+             edge.kind == FlowEdgeKind::ExpressionShortCircuit)
+                ? X64PersistentFlowXmmSnapshotSource::SourceBlockLiveOut
+                : ((edge.kind == FlowEdgeKind::ExpressionRhsMerge ||
+                    edge.kind == FlowEdgeKind::ExpressionShortMerge)
+                    ? (edge.analysis_feasible
+                        ? X64PersistentFlowXmmSnapshotSource::TargetBlockLiveIn
+                        : X64PersistentFlowXmmSnapshotSource::UnreachableEmissionEdge)
+                    : X64PersistentFlowXmmSnapshotSource::UnreachableEmissionEdge);
+        if ((edge.kind != FlowEdgeKind::ExpressionEvaluateRhs &&
+             edge.kind != FlowEdgeKind::ExpressionShortCircuit &&
+             edge.kind != FlowEdgeKind::ExpressionRhsMerge &&
+             edge.kind != FlowEdgeKind::ExpressionShortMerge) ||
+            ((edge.kind == FlowEdgeKind::ExpressionRhsMerge ||
+              edge.kind == FlowEdgeKind::ExpressionShortMerge) &&
+             !edge.analysis_feasible && snapshot_source !=
+                X64PersistentFlowXmmSnapshotSource::UnreachableEmissionEdge)) {
+            add_diag(*diagnostics_, "XN114P0005",
+                "persistent Flow-XMM capture has an unsupported logical-edge snapshot policy", edge.span);
+            return false;
+        }
+
+        X64PersistentFlowXmmEdgeCapture capture;
+        capture.function_index = function_index_;
+        capture.expression_id = expression_id->second;
+        capture.edge_id = edge.id;
+        capture.from_block_id = edge.from_block_id;
+        capture.to_block_id = edge.to_block_id;
+        capture.edge_kind = edge.kind;
+        capture.capture_site = capture_site;
+        capture.snapshot_source = snapshot_source;
+        capture.analysis_feasible = edge.analysis_feasible;
+        capture.machine_emission_required = edge.machine_emission_required;
+        if (code_.size() > std::numeric_limits<std::uint32_t>::max()) {
+            add_diag(*diagnostics_, "XN114P0006",
+                "persistent Flow-XMM capture code offset exceeds the 32-bit format", edge.span);
+            return false;
+        }
+        capture.original_code_offset = static_cast<std::uint32_t>(code_.size());
+        capture.code_offset = capture.original_code_offset;
+
+        const std::vector<std::uint32_t>* live_ids = nullptr;
+        if (snapshot_source == X64PersistentFlowXmmSnapshotSource::SourceBlockLiveOut) {
+            live_ids = &flow_allocation_->liveness.blocks[edge.from_block_id].live_out;
+        } else if (snapshot_source == X64PersistentFlowXmmSnapshotSource::TargetBlockLiveIn) {
+            live_ids = &flow_allocation_->liveness.blocks[edge.to_block_id].live_in;
+        }
+        if (live_ids != nullptr) {
+            capture.live_value_ids = *live_ids;
+            std::sort(capture.live_value_ids.begin(), capture.live_value_ids.end());
+            if (std::adjacent_find(capture.live_value_ids.begin(), capture.live_value_ids.end()) !=
+                capture.live_value_ids.end()) {
+                add_diag(*diagnostics_, "XN114P0007",
+                    "persistent Flow-XMM liveness snapshot contains duplicate native value IDs", edge.span);
+                return false;
+            }
+            if (snapshot_source == X64PersistentFlowXmmSnapshotSource::TargetBlockLiveIn) {
+                capture.predecessor_live_out_value_ids =
+                    flow_allocation_->liveness.blocks[edge.from_block_id].live_out;
+                std::sort(capture.predecessor_live_out_value_ids.begin(),
+                          capture.predecessor_live_out_value_ids.end());
+                if (std::adjacent_find(capture.predecessor_live_out_value_ids.begin(),
+                                       capture.predecessor_live_out_value_ids.end()) !=
+                        capture.predecessor_live_out_value_ids.end() ||
+                    capture.predecessor_live_out_value_ids != capture.live_value_ids) {
+                    add_diag(*diagnostics_, "XN114P0017",
+                        "feasible logical merge predecessor live-out disagrees with the common target live-in", edge.span);
+                    return false;
+                }
+            }
+            for (const std::uint32_t value_id : capture.live_value_ids) {
+                const auto binding = std::find_if(flow_function_->bindings.begin(), flow_function_->bindings.end(),
+                    [value_id](const NativeRegisterFlowValueBinding& item) {
+                        return item.native_value_id == value_id;
+                    });
+                const auto location = flow_machine_location_plan_.values.find(value_id);
+                if (binding == flow_function_->bindings.end() || location == flow_machine_location_plan_.values.end() ||
+                    location->second.value_id != value_id) {
+                    add_diag(*diagnostics_, "XN114P0008",
+                        "live Flow value has no exact source binding or authoritative Machine Location", edge.span);
+                    return false;
+                }
+                const auto native_value = std::find_if(flow_function_->register_ir.values.begin(),
+                    flow_function_->register_ir.values.end(), [value_id](const NativeRegisterValueInfo& item) {
+                        return item.value_id == value_id;
+                    });
+                if (native_value == flow_function_->register_ir.values.end() ||
+                    native_value->register_class != location->second.register_class ||
+                    binding->flow_variable_id == InvalidFlowVariableId ||
+                    binding->name.empty() || binding->type_name.empty() ||
+                    location->second.canonical_home.kind != NativeRegisterLocationKind::HomeSlot ||
+                    location->second.canonical_home.spill_slot == InvalidNativeX64HomeSlot) {
+                    add_diag(*diagnostics_, "XN114P0009",
+                        "live Flow value binding, register class, or canonical home is incomplete", edge.span);
+                    return false;
+                }
+                X64PersistentFlowXmmLiveValue live;
+                live.native_value_id = value_id;
+                live.flow_variable_id = binding->flow_variable_id;
+                live.binding_name = binding->name;
+                live.type_name = binding->type_name;
+                live.register_class = location->second.register_class;
+                live.canonical_home_slot_index = location->second.canonical_home.spill_slot;
+                live.is_parameter = binding->is_parameter;
+                if (location->second.active_location.kind == NativeRegisterLocationKind::Register) {
+                    live.active_location_is_register = true;
+                    live.physical_register_index = location->second.active_location.register_index;
+                    if (live.register_class == NativeRegisterClass::FloatingPoint) {
+                        if (live.physical_register_index < 6U || live.physical_register_index > 15U) {
+                            add_diag(*diagnostics_, "XN114P0010",
+                                "persistent FloatingPoint binding is not in Win64 nonvolatile XMM6-XMM15", edge.span);
+                            return false;
+                        }
+                        capture.xmm_registers.push_back(live.physical_register_index);
+                    } else {
+                        const std::set<std::uint8_t> win64_nonvolatile_gp{3U, 6U, 7U, 12U, 13U, 14U, 15U};
+                        if (win64_nonvolatile_gp.find(live.physical_register_index) ==
+                            win64_nonvolatile_gp.end()) {
+                            add_diag(*diagnostics_, "XN114P0011",
+                                "persistent GeneralPurpose binding is not in the Win64 nonvolatile GP pool", edge.span);
+                            return false;
+                        }
+                    }
+                } else if (location->second.active_location.kind == NativeRegisterLocationKind::HomeSlot) {
+                    live.active_location_is_register = false;
+                    live.physical_register_index = 0xffU;
+                    live.active_home_slot_index = location->second.active_location.spill_slot;
+                    if (live.active_home_slot_index == InvalidNativeX64HomeSlot ||
+                        live.active_home_slot_index != live.canonical_home_slot_index) {
+                        add_diag(*diagnostics_, "XN114P0018",
+                            "active HomeSlot is unresolved or differs from the canonical source-binding home", edge.span);
+                        return false;
+                    }
+                } else {
+                    add_diag(*diagnostics_, "XN114P0012",
+                        "persistent Flow value has an unsupported active Machine Location kind", edge.span);
+                    return false;
+                }
+                capture.live_values.push_back(std::move(live));
+            }
+            std::sort(capture.xmm_registers.begin(), capture.xmm_registers.end());
+            if (std::adjacent_find(capture.xmm_registers.begin(), capture.xmm_registers.end()) !=
+                capture.xmm_registers.end()) {
+                add_diag(*diagnostics_, "XN114P0013",
+                    "two simultaneously Flow-live FloatingPoint values share one persistent XMM register", edge.span);
+                return false;
+            }
+        }
+        capture.xmm_register_count = static_cast<std::uint32_t>(capture.xmm_registers.size());
+        capture.capture_complete = true;
+        emitted_persistent_flow_xmm_edge_captures_.push_back(std::move(capture));
         return true;
     }
 
@@ -913,6 +1108,51 @@ private:
             }
             capture.code_offset = rebased.mapped_offset;
         }
+        return true;
+    }
+
+    bool rebase_persistent_flow_xmm_edge_captures(
+        std::uint32_t source_code_size, std::uint32_t final_code_size,
+        const std::vector<std::pair<std::uint32_t, std::uint32_t>>& adjustments,
+        const char* stage_name) {
+        for (auto& capture : emitted_persistent_flow_xmm_edge_captures_) {
+            const auto rebased = rebase_x64_expression_edge_occupancy_offset_before(
+                capture.code_offset, source_code_size, adjustments, final_code_size);
+            if (!rebased.succeeded) {
+                add_diag(*diagnostics_, "XN114P0014",
+                    std::string("persistent Flow-XMM ") + stage_name +
+                    " rebasing failed: " + rebased.diagnostic, function_.span);
+                return false;
+            }
+            capture.code_offset = rebased.mapped_offset;
+        }
+        return true;
+    }
+
+    bool finalize_persistent_flow_xmm_edge_captures(
+        std::vector<X64PersistentFlowXmmEdgeCapture>& output) {
+        for (const auto& candidate : flow_expression_edge_candidates_) {
+            if (candidate.second == nullptr ||
+                !candidate.second->machine_emission_required ||
+                recorded_persistent_flow_xmm_edge_ids_.find(candidate.second->id) ==
+                    recorded_persistent_flow_xmm_edge_ids_.end()) {
+                add_diag(*diagnostics_, "XN114P0015",
+                    "a required Expression Flow edge has no completed persistent Flow-XMM capture",
+                    candidate.second == nullptr ? function_.span : candidate.second->span);
+                return false;
+            }
+        }
+        const auto validation = validate_x64_persistent_flow_xmm_edge_captures(
+            flow_function_->expression_controls, flow_function_->edges,
+            emitted_flow_expression_branch_anchors_, emitted_persistent_flow_xmm_edge_captures_, function_index_);
+        if (!validation.succeeded) {
+            const std::string detail = validation.diagnostics.empty()
+                ? "unknown persistent Flow-XMM capture validation failure" : validation.diagnostics.front();
+            add_diag(*diagnostics_, "XN114P0016", detail, function_.span);
+            return false;
+        }
+        output.insert(output.end(), emitted_persistent_flow_xmm_edge_captures_.begin(),
+                      emitted_persistent_flow_xmm_edge_captures_.end());
         return true;
     }
 
@@ -2381,6 +2621,9 @@ private:
             insertion.code.size() > std::numeric_limits<std::uint32_t>::max() ||
             !rebase_flow_expression_edge_occupancy_captures(
                 static_cast<std::uint32_t>(code_.size()), static_cast<std::uint32_t>(insertion.code.size()),
+                occupancy_adjustments, "G2 BEFORE") ||
+            !rebase_persistent_flow_xmm_edge_captures(
+                static_cast<std::uint32_t>(code_.size()), static_cast<std::uint32_t>(insertion.code.size()),
                 occupancy_adjustments, "G2 BEFORE")) return false;
         code_ = insertion.code;
         relative_branch_fixups_ = insertion.relative_branch_fixups;
@@ -3020,10 +3263,15 @@ private:
                 "stack-probe prefix would exceed the Expression occupancy 32-bit offset format", function_.span);
             return false;
         }
+        const std::vector<std::pair<std::uint32_t, std::uint32_t>> prefix_adjustments{
+            {static_cast<std::uint32_t>(insertion), static_cast<std::uint32_t>(shift)}};
         if (!rebase_flow_expression_edge_occupancy_captures(
                 static_cast<std::uint32_t>(code_.size()),
-                static_cast<std::uint32_t>(code_.size() + shift),
-                {{static_cast<std::uint32_t>(insertion), static_cast<std::uint32_t>(shift)}},
+                static_cast<std::uint32_t>(code_.size() + shift), prefix_adjustments,
+                "Stack Probe Prefix BEFORE") ||
+            !rebase_persistent_flow_xmm_edge_captures(
+                static_cast<std::uint32_t>(code_.size()),
+                static_cast<std::uint32_t>(code_.size() + shift), prefix_adjustments,
                 "Stack Probe Prefix BEFORE")) return false;
 
         code_.insert(code_.begin() + static_cast<std::ptrdiff_t>(insertion),
@@ -4641,6 +4889,231 @@ X64ExpressionEdgeOccupancyValidationResult validate_x64_expression_edge_occupanc
     return result;
 }
 
+X64PersistentFlowXmmValidationResult validate_x64_persistent_flow_xmm_edge_captures(
+    const std::vector<FlowExpressionControl>& expression_controls,
+    const std::vector<FlowEdge>& edges,
+    const std::vector<X64ExpressionBranchAnchor>& branch_anchors,
+    const std::vector<X64PersistentFlowXmmEdgeCapture>& captures,
+    std::size_t function_index) {
+    X64PersistentFlowXmmValidationResult result;
+    const auto fail = [&result](const std::string& message) {
+        result.diagnostics.push_back(message);
+        return result;
+    };
+    std::map<FlowExpressionId, const FlowExpressionControl*> controls;
+    for (const auto& control : expression_controls) {
+        if (control.id == InvalidFlowExpressionId || control.ast_expression == nullptr ||
+            control.kind != ExprKind::Binary ||
+            (control.operator_text != "&&" && control.operator_text != "||") ||
+            control.ast_expression->kind != control.kind ||
+            control.ast_expression->text != control.operator_text ||
+            control.ast_expression->children.size() != 2U ||
+            !control.ast_expression->children[0] || !control.ast_expression->children[1] ||
+            !controls.emplace(control.id, &control).second)
+            return fail("Persistent Flow-XMM control identity is invalid, duplicated, or not bound to its exact AST");
+    }
+    std::map<FlowEdgeId, const FlowEdge*> expression_edges;
+    std::map<std::pair<FlowExpressionId, FlowEdgeKind>, const FlowEdge*> edge_groups;
+    std::set<FlowEdgeId> all_edge_ids;
+    for (const auto& edge : edges) {
+        if (edge.id == InvalidFlowEdgeId || !all_edge_ids.insert(edge.id).second)
+            return fail("Flow graph contains an invalid or duplicate FlowEdgeId");
+        if (edge.domain != FlowEdgeDomain::Expression) continue;
+        const bool supported_kind = edge.kind == FlowEdgeKind::ExpressionEvaluateRhs ||
+            edge.kind == FlowEdgeKind::ExpressionShortCircuit ||
+            edge.kind == FlowEdgeKind::ExpressionRhsMerge ||
+            edge.kind == FlowEdgeKind::ExpressionShortMerge;
+        if (!supported_kind || !edge.machine_emission_required ||
+            controls.find(edge.expression_id) == controls.end() ||
+            !expression_edges.emplace(edge.id, &edge).second ||
+            !edge_groups.emplace(std::make_pair(edge.expression_id, edge.kind), &edge).second)
+            return fail("Persistent Flow-XMM FlowEdge is unsupported, duplicated, or unbound");
+    }
+    const std::size_t expected_count = controls.size() * 4U;
+    if (expression_edges.size() != expected_count || captures.size() != expected_count ||
+        branch_anchors.size() != expected_count)
+        return fail("Persistent Flow-XMM, expression branch-anchor, and machine-emitted FlowEdge cardinalities differ");
+
+    std::map<FlowEdgeId, const X64ExpressionBranchAnchor*> anchors_by_edge;
+    for (const auto& anchor : branch_anchors) {
+        if (anchor.function_index != function_index ||
+            expression_edges.find(anchor.edge_id) == expression_edges.end() ||
+            !anchors_by_edge.emplace(anchor.edge_id, &anchor).second)
+            return fail("Persistent Flow-XMM branch anchor has a wrong function/edge identity or is duplicated");
+    }
+
+    const auto same_value = [](const X64PersistentFlowXmmLiveValue& left,
+                               const X64PersistentFlowXmmLiveValue& right) {
+        return left.native_value_id == right.native_value_id &&
+            left.flow_variable_id == right.flow_variable_id &&
+            left.binding_name == right.binding_name && left.type_name == right.type_name &&
+            left.register_class == right.register_class &&
+            left.active_location_is_register == right.active_location_is_register &&
+            left.physical_register_index == right.physical_register_index &&
+            left.active_home_slot_index == right.active_home_slot_index &&
+            left.canonical_home_slot_index == right.canonical_home_slot_index &&
+            left.is_parameter == right.is_parameter;
+    };
+    std::map<FlowEdgeId, const X64PersistentFlowXmmEdgeCapture*> captures_by_edge;
+    std::map<FlowExpressionId, std::map<FlowEdgeKind, const X64PersistentFlowXmmEdgeCapture*>> capture_groups;
+    for (const auto& capture : captures) {
+        const auto edge_it = expression_edges.find(capture.edge_id);
+        if (!capture.capture_complete || capture.function_index != function_index ||
+            capture.expression_id == InvalidFlowExpressionId || edge_it == expression_edges.end() ||
+            !captures_by_edge.emplace(capture.edge_id, &capture).second)
+            return fail("Persistent Flow-XMM capture is incomplete, misidentified, or duplicated");
+        const FlowEdge& edge = *edge_it->second;
+        if (capture.expression_id != edge.expression_id || capture.edge_kind != edge.kind ||
+            capture.from_block_id != edge.from_block_id || capture.to_block_id != edge.to_block_id ||
+            capture.analysis_feasible != edge.analysis_feasible ||
+            capture.machine_emission_required != edge.machine_emission_required)
+            return fail("Persistent Flow-XMM capture identity, topology, or feasibility disagrees with its FlowEdge");
+        const X64ExpressionEdgeCaptureSite expected_site =
+            (edge.kind == FlowEdgeKind::ExpressionEvaluateRhs ||
+             edge.kind == FlowEdgeKind::ExpressionShortCircuit)
+                ? X64ExpressionEdgeCaptureSite::AfterConditionalJccBeforeRhs
+                : (edge.kind == FlowEdgeKind::ExpressionRhsMerge
+                    ? X64ExpressionEdgeCaptureSite::AfterRhsNormalizeBeforeMergeJump
+                    : X64ExpressionEdgeCaptureSite::AfterShortResultBeforeFallthrough);
+        const X64PersistentFlowXmmSnapshotSource expected_snapshot =
+            (edge.kind == FlowEdgeKind::ExpressionEvaluateRhs ||
+             edge.kind == FlowEdgeKind::ExpressionShortCircuit)
+                ? X64PersistentFlowXmmSnapshotSource::SourceBlockLiveOut
+                : (edge.analysis_feasible
+                    ? X64PersistentFlowXmmSnapshotSource::TargetBlockLiveIn
+                    : X64PersistentFlowXmmSnapshotSource::UnreachableEmissionEdge);
+        if (capture.capture_site != expected_site || capture.snapshot_source != expected_snapshot ||
+            capture.original_code_offset > capture.code_offset)
+            return fail("Persistent Flow-XMM capture site, liveness source, or BEFORE-affinity offset is invalid");
+        const auto anchor_it = anchors_by_edge.find(capture.edge_id);
+        if (anchor_it == anchors_by_edge.end())
+            return fail("Persistent Flow-XMM capture has no matching machine branch anchor");
+        const auto& anchor = *anchor_it->second;
+        if (anchor.expression_id != capture.expression_id || anchor.edge_kind != capture.edge_kind ||
+            anchor.from_block_id != capture.from_block_id || anchor.to_block_id != capture.to_block_id ||
+            capture.code_offset > anchor.function_code_size)
+            return fail("Persistent Flow-XMM capture does not join to its final machine branch anchor");
+        if ((edge.kind == FlowEdgeKind::ExpressionEvaluateRhs && capture.code_offset != anchor.target_offset) ||
+            (edge.kind == FlowEdgeKind::ExpressionShortMerge && capture.code_offset != anchor.target_offset) ||
+            (edge.kind == FlowEdgeKind::ExpressionRhsMerge && capture.code_offset > anchor.instruction_offset))
+            return fail("Persistent Flow-XMM capture boundary disagrees with its final branch-anchor seam");
+        if (capture.live_value_ids.size() != capture.live_values.size() ||
+            !std::is_sorted(capture.live_value_ids.begin(), capture.live_value_ids.end()) ||
+            std::adjacent_find(capture.live_value_ids.begin(), capture.live_value_ids.end()) !=
+                capture.live_value_ids.end())
+            return fail("Persistent Flow-XMM live-value IDs are not sorted, unique, and aligned with payload records");
+        if (capture.snapshot_source == X64PersistentFlowXmmSnapshotSource::TargetBlockLiveIn) {
+            if (!edge.analysis_feasible ||
+                capture.predecessor_live_out_value_ids != capture.live_value_ids ||
+                !std::is_sorted(capture.predecessor_live_out_value_ids.begin(),
+                                capture.predecessor_live_out_value_ids.end()) ||
+                std::adjacent_find(capture.predecessor_live_out_value_ids.begin(),
+                                   capture.predecessor_live_out_value_ids.end()) !=
+                    capture.predecessor_live_out_value_ids.end())
+                return fail("Persistent Flow-XMM merge target live-in lacks an equal, canonical predecessor live-out cross-check");
+        } else if (!capture.predecessor_live_out_value_ids.empty()) {
+            return fail("Persistent Flow-XMM non-merge snapshot carries an unexpected predecessor live-out cross-check");
+        }
+        std::vector<std::uint8_t> derived_xmm;
+        std::set<FlowVariableId> source_binding_ids;
+        for (std::size_t index = 0U; index < capture.live_values.size(); ++index) {
+            const auto& value = capture.live_values[index];
+            if (value.native_value_id == 0U || value.native_value_id != capture.live_value_ids[index] ||
+                value.flow_variable_id == InvalidFlowVariableId || value.binding_name.empty() ||
+                value.type_name.empty() || value.canonical_home_slot_index == 0xffffffffU ||
+                !source_binding_ids.insert(value.flow_variable_id).second)
+                return fail("Persistent Flow-XMM value identity or canonical HomeSlot evidence is incomplete/duplicated");
+            if (value.active_location_is_register) {
+                if (value.physical_register_index >= 16U ||
+                    value.active_home_slot_index != InvalidNativeX64HomeSlot)
+                    return fail("Persistent Flow-XMM register location has an invalid register or fabricated active HomeSlot");
+                if (value.register_class == NativeRegisterClass::FloatingPoint) {
+                    if (value.physical_register_index < 6U)
+                        return fail("Persistent FloatingPoint value uses a volatile or reserved XMM register");
+                    derived_xmm.push_back(value.physical_register_index);
+                } else {
+                    const std::set<std::uint8_t> nonvolatile_gp{3U, 6U, 7U, 12U, 13U, 14U, 15U};
+                    if (nonvolatile_gp.find(value.physical_register_index) == nonvolatile_gp.end())
+                        return fail("Persistent GeneralPurpose value is not in the Win64 nonvolatile GP pool");
+                }
+            } else if (value.physical_register_index != 0xffU ||
+                       value.active_home_slot_index == InvalidNativeX64HomeSlot ||
+                       value.active_home_slot_index != value.canonical_home_slot_index) {
+                return fail("Home-resident Persistent Flow value lacks its exact canonical active HomeSlot");
+            }
+        }
+        std::sort(derived_xmm.begin(), derived_xmm.end());
+        if (std::adjacent_find(derived_xmm.begin(), derived_xmm.end()) != derived_xmm.end() ||
+            capture.xmm_registers != derived_xmm ||
+            !std::is_sorted(capture.xmm_registers.begin(), capture.xmm_registers.end()) ||
+            capture.xmm_register_count != capture.xmm_registers.size())
+            return fail("Persistent Flow-XMM register set is not the canonical unique set derived from live Machine Locations");
+        if (capture.snapshot_source == X64PersistentFlowXmmSnapshotSource::UnreachableEmissionEdge &&
+            (!capture.live_value_ids.empty() || !capture.live_values.empty() ||
+             !capture.xmm_registers.empty() || capture.xmm_register_count != 0U))
+            return fail("Unreachable emitted merge edge was assigned a guessed runtime Flow-live XMM set");
+        if (!capture_groups[capture.expression_id].emplace(capture.edge_kind, &capture).second)
+            return fail("Persistent Flow-XMM expression group contains a duplicate semantic edge kind");
+    }
+    for (const auto& control_item : controls) {
+        const FlowExpressionId expression_id = control_item.first;
+        const auto group_it = capture_groups.find(expression_id);
+        if (group_it == capture_groups.end() || group_it->second.size() != 4U)
+            return fail("Logical expression does not have exactly four persistent Flow-XMM edge captures");
+        const auto get = [&group_it](FlowEdgeKind kind) -> const X64PersistentFlowXmmEdgeCapture* {
+            const auto found = group_it->second.find(kind);
+            return found == group_it->second.end() ? nullptr : found->second;
+        };
+        const auto* evaluate = get(FlowEdgeKind::ExpressionEvaluateRhs);
+        const auto* short_edge = get(FlowEdgeKind::ExpressionShortCircuit);
+        const auto* rhs_merge = get(FlowEdgeKind::ExpressionRhsMerge);
+        const auto* short_merge = get(FlowEdgeKind::ExpressionShortMerge);
+        if (!evaluate || !short_edge || !rhs_merge || !short_merge)
+            return fail("Logical expression is missing a required persistent Flow-XMM semantic edge");
+        const auto same_snapshot = [&same_value](const X64PersistentFlowXmmEdgeCapture& left,
+                                                  const X64PersistentFlowXmmEdgeCapture& right) {
+            if (left.live_value_ids != right.live_value_ids ||
+                left.predecessor_live_out_value_ids != right.predecessor_live_out_value_ids ||
+                left.live_values.size() != right.live_values.size() ||
+                left.xmm_registers != right.xmm_registers ||
+                left.xmm_register_count != right.xmm_register_count) return false;
+            for (std::size_t index = 0U; index < left.live_values.size(); ++index)
+                if (!same_value(left.live_values[index], right.live_values[index])) return false;
+            return true;
+        };
+        if (evaluate->edge_id == short_edge->edge_id ||
+            evaluate->capture_site != short_edge->capture_site ||
+            evaluate->original_code_offset != short_edge->original_code_offset ||
+            evaluate->code_offset != short_edge->code_offset ||
+            evaluate->snapshot_source != X64PersistentFlowXmmSnapshotSource::SourceBlockLiveOut ||
+            short_edge->snapshot_source != X64PersistentFlowXmmSnapshotSource::SourceBlockLiveOut ||
+            !same_snapshot(*evaluate, *short_edge))
+            return fail("Persistent Flow-XMM split siblings do not share one pre-branch live-out snapshot");
+        if (rhs_merge->analysis_feasible && short_merge->analysis_feasible &&
+            (!same_snapshot(*rhs_merge, *short_merge) ||
+             rhs_merge->snapshot_source != X64PersistentFlowXmmSnapshotSource::TargetBlockLiveIn ||
+             short_merge->snapshot_source != X64PersistentFlowXmmSnapshotSource::TargetBlockLiveIn))
+            return fail("Feasible persistent Flow-XMM merge predecessors disagree on their common target live-in snapshot");
+        const auto get_edge = [&edge_groups, expression_id](FlowEdgeKind kind) -> const FlowEdge* {
+            const auto found = edge_groups.find({expression_id, kind});
+            return found == edge_groups.end() ? nullptr : found->second;
+        };
+        const auto* rhs_edge = get_edge(FlowEdgeKind::ExpressionEvaluateRhs);
+        const auto* short_flow_edge = get_edge(FlowEdgeKind::ExpressionShortCircuit);
+        const auto* rhs_merge_edge = get_edge(FlowEdgeKind::ExpressionRhsMerge);
+        const auto* short_merge_edge = get_edge(FlowEdgeKind::ExpressionShortMerge);
+        if (!rhs_edge || !short_flow_edge || !rhs_merge_edge || !short_merge_edge ||
+            rhs_edge->from_block_id != short_flow_edge->from_block_id ||
+            rhs_edge->to_block_id == short_flow_edge->to_block_id ||
+            rhs_merge_edge->to_block_id != short_merge_edge->to_block_id)
+            return fail("Persistent Flow-XMM records are not attached to the expected split/merge Flow topology");
+    }
+    if (captures_by_edge.size() != expression_edges.size() || anchors_by_edge.size() != expression_edges.size())
+        return fail("Persistent Flow-XMM capture or branch-anchor set contains missing/orphan records");
+    result.succeeded = true;
+    return result;
+}
+
 X64CodegenResult compile_x64_coff_object(const CompilationUnit& unit, X64CodegenOptions options) {
     X64CodegenResult result;
     if (options.target.format != ObjectFileFormat::COFF ||
@@ -4649,7 +5122,7 @@ X64CodegenResult compile_x64_coff_object(const CompilationUnit& unit, X64Codegen
         add_diag(result.diagnostics, "XN48C1000", "N48 initial backend requires the AMD64 Windows COFF target");
         return result;
     }
-    if (!options.skip_semantic_validation) {
+    if (!options.skip_semantic_validation_) {
         const auto semantic = analyze_semantics(unit);
         if (!semantic.succeeded()) {
             result.diagnostics = semantic.diagnostics;
@@ -4707,7 +5180,8 @@ X64CodegenResult compile_x64_coff_object(const CompilationUnit& unit, X64Codegen
         ++flow_function_index;
         if (emitter.run(artifact, result.diagnostics, result.flow_anchors,
                         result.flow_branch_anchors, result.flow_expression_branch_anchors,
-                        result.flow_expression_edge_occupancy_captures))
+                        result.flow_expression_edge_occupancy_captures,
+                        result.persistent_flow_xmm_edge_captures))
             artifacts.push_back(std::move(artifact));
     }
     if (!result.diagnostics.empty()) return result;
@@ -4731,6 +5205,13 @@ X64CodegenResult compile_x64_coff_object(const CompilationUnit& unit, X64Codegen
     std::sort(result.flow_expression_edge_occupancy_captures.begin(),
               result.flow_expression_edge_occupancy_captures.end(),
         [](const X64ExpressionEdgeOccupancyCapture& left, const X64ExpressionEdgeOccupancyCapture& right) {
+            if (left.function_index != right.function_index) return left.function_index < right.function_index;
+            if (left.expression_id != right.expression_id) return left.expression_id < right.expression_id;
+            return left.edge_id < right.edge_id;
+        });
+    std::sort(result.persistent_flow_xmm_edge_captures.begin(),
+              result.persistent_flow_xmm_edge_captures.end(),
+        [](const X64PersistentFlowXmmEdgeCapture& left, const X64PersistentFlowXmmEdgeCapture& right) {
             if (left.function_index != right.function_index) return left.function_index < right.function_index;
             if (left.expression_id != right.expression_id) return left.expression_id < right.expression_id;
             return left.edge_id < right.edge_id;
