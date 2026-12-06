@@ -51,7 +51,7 @@ std::string fold_type(std::string value) {
 
 bool is_integer_type(const std::string& value) {
     const std::string type = fold_type(value);
-    return type == "int" || type == "i64" || type == "int64" || type == "long";
+    return type == "int" || type == "integer" || type == "i64" || type == "int64" || type == "long";
 }
 
 bool is_boolean_type(const std::string& value) {
@@ -69,6 +69,29 @@ bool is_double_float_type(const std::string& value) {
 
 bool is_float_type(const std::string& value) {
     return is_single_float_type(value) || is_double_float_type(value);
+}
+
+bool is_logical_expression_edge_kind(FlowEdgeKind kind) {
+    return kind == FlowEdgeKind::ExpressionEvaluateRhs ||
+        kind == FlowEdgeKind::ExpressionShortCircuit ||
+        kind == FlowEdgeKind::ExpressionRhsMerge ||
+        kind == FlowEdgeKind::ExpressionShortMerge;
+}
+
+bool is_conditional_expression_edge_kind(FlowEdgeKind kind) {
+    return kind == FlowEdgeKind::ConditionalEvaluateTrue ||
+        kind == FlowEdgeKind::ConditionalEvaluateFalse ||
+        kind == FlowEdgeKind::ConditionalTrueMerge ||
+        kind == FlowEdgeKind::ConditionalFalseMerge;
+}
+
+bool is_logical_expression_control(const FlowExpressionControl& control) {
+    return control.kind == ExprKind::Binary &&
+        (control.operator_text == "&&" || control.operator_text == "||");
+}
+
+bool is_conditional_expression_control(const FlowExpressionControl& control) {
+    return control.kind == ExprKind::Conditional && control.operator_text == "?:";
 }
 
 bool is_pointer_type(const std::string& value) {
@@ -736,6 +759,10 @@ private:
             case FlowEdgeKind::ExpressionShortCircuit:
             case FlowEdgeKind::ExpressionRhsMerge:
             case FlowEdgeKind::ExpressionShortMerge:
+            case FlowEdgeKind::ConditionalEvaluateTrue:
+            case FlowEdgeKind::ConditionalEvaluateFalse:
+            case FlowEdgeKind::ConditionalTrueMerge:
+            case FlowEdgeKind::ConditionalFalseMerge:
                 break;
             }
         }
@@ -754,38 +781,39 @@ private:
         flow_expression_ids_by_ast_.clear();
         flow_expression_edge_candidates_.clear();
         recorded_flow_expression_edge_ids_.clear();
+        std::map<FlowExpressionId, const FlowExpressionControl*> controls_by_id;
         for (const auto& expression : flow_function_->expression_controls) {
+            const bool logical = is_logical_expression_control(expression);
+            const bool conditional = is_conditional_expression_control(expression);
+            const std::size_t child_count = conditional ? 3U : 2U;
             if (expression.id == InvalidFlowExpressionId || expression.ast_expression == nullptr ||
-                expression.kind != ExprKind::Binary ||
-                (expression.operator_text != "&&" && expression.operator_text != "||") ||
-                expression.ast_expression->kind != expression.kind ||
+                (!logical && !conditional) || expression.ast_expression->kind != expression.kind ||
                 expression.ast_expression->text != expression.operator_text ||
-                expression.ast_expression->children.size() != 2U ||
-                !expression.ast_expression->children[0] || !expression.ast_expression->children[1] ||
+                expression.ast_expression->children.size() != child_count ||
+                std::any_of(expression.ast_expression->children.begin(), expression.ast_expression->children.end(),
+                    [](const std::unique_ptr<Expression>& child) { return !child; }) ||
                 expression.ast_expression->span.start.byte_offset != expression.span.start.byte_offset ||
                 expression.ast_expression->span.end.byte_offset != expression.span.end.byte_offset ||
-                !flow_expression_ids_by_ast_.emplace(expression.ast_expression, expression.id).second) {
+                !flow_expression_ids_by_ast_.emplace(expression.ast_expression, expression.id).second ||
+                !controls_by_id.emplace(expression.id, &expression).second) {
                 add_diag(*diagnostics_, "XN114B0001",
-                    "logical-expression Flow identity is missing, duplicated, or not bound to its exact AST node",
+                    "expression Flow identity is missing, duplicated, unsupported, or not bound to its exact AST node",
                     expression.span);
                 return false;
             }
         }
-        std::map<FlowExpressionId, const Expression*> ast_by_expression_id;
-        for (const auto& item : flow_expression_ids_by_ast_)
-            ast_by_expression_id.emplace(item.second, item.first);
         std::map<FlowExpressionId, std::set<FlowEdgeKind>> edge_kinds;
         for (const auto& edge : flow_function_->edges) {
             if (edge.domain != FlowEdgeDomain::Expression) continue;
-            if (ast_by_expression_id.find(edge.expression_id) == ast_by_expression_id.end()) {
+            const auto control_it = controls_by_id.find(edge.expression_id);
+            if (control_it == controls_by_id.end()) {
                 add_diag(*diagnostics_, "XN114B0002",
-                    "Expression edge references an unknown or unbound logical AST node", edge.span);
+                    "Expression edge references an unknown or unbound AST expression", edge.span);
                 return false;
             }
-            const bool supported_kind = edge.kind == FlowEdgeKind::ExpressionEvaluateRhs ||
-                edge.kind == FlowEdgeKind::ExpressionShortCircuit ||
-                edge.kind == FlowEdgeKind::ExpressionRhsMerge ||
-                edge.kind == FlowEdgeKind::ExpressionShortMerge;
+            const bool supported_kind =
+                (is_logical_expression_control(*control_it->second) && is_logical_expression_edge_kind(edge.kind)) ||
+                (is_conditional_expression_control(*control_it->second) && is_conditional_expression_edge_kind(edge.kind));
             if (!supported_kind || edge.expression_id == InvalidFlowExpressionId ||
                 !edge.machine_emission_required ||
                 !flow_expression_edge_candidates_.emplace(
@@ -798,32 +826,63 @@ private:
         }
         if (edge_kinds.size() != flow_function_->expression_controls.size()) {
             add_diag(*diagnostics_, "XN114B0004",
-                "logical AST expression count does not match the Expression-edge identity groups", function_.span);
+                "AST expression count does not match the Expression-edge identity groups", function_.span);
             return false;
         }
         for (const auto& control : flow_function_->expression_controls) {
             const auto found = edge_kinds.find(control.id);
-            if (found == edge_kinds.end() || found->second.size() != 4U ||
-                found->second.find(FlowEdgeKind::ExpressionEvaluateRhs) == found->second.end() ||
-                found->second.find(FlowEdgeKind::ExpressionShortCircuit) == found->second.end() ||
-                found->second.find(FlowEdgeKind::ExpressionRhsMerge) == found->second.end() ||
-                found->second.find(FlowEdgeKind::ExpressionShortMerge) == found->second.end()) {
+            if (found == edge_kinds.end() || found->second.size() != 4U) {
                 add_diag(*diagnostics_, "XN114B0005",
-                    "logical expression does not have exactly four distinct semantic Flow edges", control.span);
+                    "expression does not have exactly four distinct semantic Flow edges", control.span);
                 return false;
             }
-            const auto* rhs = flow_expression_edge_candidates_.at({control.id, FlowEdgeKind::ExpressionEvaluateRhs});
-            const auto* short_edge = flow_expression_edge_candidates_.at({control.id, FlowEdgeKind::ExpressionShortCircuit});
-            const auto* rhs_merge = flow_expression_edge_candidates_.at({control.id, FlowEdgeKind::ExpressionRhsMerge});
-            const auto* short_merge = flow_expression_edge_candidates_.at({control.id, FlowEdgeKind::ExpressionShortMerge});
-            if (rhs == nullptr || short_edge == nullptr || rhs_merge == nullptr || short_merge == nullptr ||
-                rhs->from_block_id != short_edge->from_block_id ||
-                rhs->to_block_id == short_edge->to_block_id ||
-                rhs_merge->to_block_id != short_merge->to_block_id ||
-                !rhs_merge->analysis_feasible || !short_merge->analysis_feasible) {
-                add_diag(*diagnostics_, "XN114B0006",
-                    "logical expression Flow edges do not form the expected conditional split and merge", control.span);
-                return false;
+            if (is_logical_expression_control(control)) {
+                if (found->second.find(FlowEdgeKind::ExpressionEvaluateRhs) == found->second.end() ||
+                    found->second.find(FlowEdgeKind::ExpressionShortCircuit) == found->second.end() ||
+                    found->second.find(FlowEdgeKind::ExpressionRhsMerge) == found->second.end() ||
+                    found->second.find(FlowEdgeKind::ExpressionShortMerge) == found->second.end()) {
+                    add_diag(*diagnostics_, "XN114B0005",
+                        "logical expression does not have exactly four logical semantic Flow edges", control.span);
+                    return false;
+                }
+                const auto* rhs = flow_expression_edge_candidates_.at({control.id, FlowEdgeKind::ExpressionEvaluateRhs});
+                const auto* short_edge = flow_expression_edge_candidates_.at({control.id, FlowEdgeKind::ExpressionShortCircuit});
+                const auto* rhs_merge = flow_expression_edge_candidates_.at({control.id, FlowEdgeKind::ExpressionRhsMerge});
+                const auto* short_merge = flow_expression_edge_candidates_.at({control.id, FlowEdgeKind::ExpressionShortMerge});
+                if (rhs == nullptr || short_edge == nullptr || rhs_merge == nullptr || short_merge == nullptr ||
+                    rhs->from_block_id != short_edge->from_block_id ||
+                    rhs->to_block_id == short_edge->to_block_id ||
+                    rhs_merge->to_block_id != short_merge->to_block_id ||
+                    !rhs_merge->analysis_feasible || !short_merge->analysis_feasible) {
+                    add_diag(*diagnostics_, "XN114B0006",
+                        "logical expression Flow edges do not form the expected conditional split and merge", control.span);
+                    return false;
+                }
+            } else {
+                if (found->second.find(FlowEdgeKind::ConditionalEvaluateTrue) == found->second.end() ||
+                    found->second.find(FlowEdgeKind::ConditionalEvaluateFalse) == found->second.end() ||
+                    found->second.find(FlowEdgeKind::ConditionalTrueMerge) == found->second.end() ||
+                    found->second.find(FlowEdgeKind::ConditionalFalseMerge) == found->second.end()) {
+                    add_diag(*diagnostics_, "XN114B0005",
+                        "conditional expression does not have exactly four conditional semantic Flow edges", control.span);
+                    return false;
+                }
+                const auto* true_edge = flow_expression_edge_candidates_.at({control.id, FlowEdgeKind::ConditionalEvaluateTrue});
+                const auto* false_edge = flow_expression_edge_candidates_.at({control.id, FlowEdgeKind::ConditionalEvaluateFalse});
+                const auto* true_merge = flow_expression_edge_candidates_.at({control.id, FlowEdgeKind::ConditionalTrueMerge});
+                const auto* false_merge = flow_expression_edge_candidates_.at({control.id, FlowEdgeKind::ConditionalFalseMerge});
+                if (true_edge == nullptr || false_edge == nullptr || true_merge == nullptr || false_merge == nullptr ||
+                    true_edge->from_block_id != false_edge->from_block_id ||
+                    true_edge->to_block_id == false_edge->to_block_id ||
+                    true_merge->to_block_id != false_merge->to_block_id ||
+                    true_merge->from_block_id == false_merge->from_block_id ||
+                    true_merge->analysis_feasible != true_edge->analysis_feasible ||
+                    false_merge->analysis_feasible != false_edge->analysis_feasible ||
+                    (!true_edge->analysis_feasible && !false_edge->analysis_feasible)) {
+                    add_diag(*diagnostics_, "XN114B0006",
+                        "conditional expression Flow edges do not form the expected independent split and merge arms", control.span);
+                    return false;
+                }
             }
         }
         return true;
@@ -1132,8 +1191,8 @@ private:
     bool finalize_persistent_flow_xmm_edge_captures(
         std::vector<X64PersistentFlowXmmEdgeCapture>& output) {
         for (const auto& candidate : flow_expression_edge_candidates_) {
-            if (candidate.second == nullptr ||
-                !candidate.second->machine_emission_required ||
+            if (candidate.second == nullptr || !is_logical_expression_edge_kind(candidate.second->kind)) continue;
+            if (!candidate.second->machine_emission_required ||
                 recorded_persistent_flow_xmm_edge_ids_.find(candidate.second->id) ==
                     recorded_persistent_flow_xmm_edge_ids_.end()) {
                 add_diag(*diagnostics_, "XN114P0015",
@@ -1164,8 +1223,8 @@ private:
             return false;
         }
         for (const auto& candidate : flow_expression_edge_candidates_) {
-            if (candidate.second == nullptr ||
-                recorded_flow_expression_occupancy_edge_ids_.find(candidate.second->id) ==
+            if (candidate.second == nullptr || !is_logical_expression_edge_kind(candidate.second->kind)) continue;
+            if (recorded_flow_expression_occupancy_edge_ids_.find(candidate.second->id) ==
                     recorded_flow_expression_occupancy_edge_ids_.end()) {
                 add_diag(*diagnostics_, "XN114O0008",
                     "a required Expression CFG edge has no completed occupancy capture",
@@ -1200,13 +1259,13 @@ private:
         const auto expression_id = flow_expression_ids_by_ast_.find(&expression);
         if (expression_id == flow_expression_ids_by_ast_.end()) {
             add_diag(*diagnostics_, "XN114B0007",
-                "emitted logical Binary has no exact FlowExpressionId-to-AST binding", expression.span);
+                "emitted expression has no exact FlowExpressionId-to-AST binding", expression.span);
             return false;
         }
         const auto found = flow_expression_edge_candidates_.find({expression_id->second, edge_kind});
         if (found == flow_expression_edge_candidates_.end() || found->second == nullptr) {
             add_diag(*diagnostics_, "XN114B0008",
-                "emitted logical Binary is missing its required Expression Flow edge", expression.span);
+                "emitted expression is missing its required Expression Flow edge", expression.span);
             return false;
         }
         const FlowEdge& edge = *found->second;
@@ -3680,6 +3739,16 @@ private:
             if (is_single_float_type(left) || is_single_float_type(right)) return "float";
             return left;
         }
+        if (expression.kind == ExprKind::Conditional && expression.children.size() == 3U &&
+            expression.children[1] && expression.children[2]) {
+            const std::string when_true = expression_type(*expression.children[1]);
+            const std::string when_false = expression_type(*expression.children[2]);
+            if (!is_integer_type(when_true) && !is_float_type(when_true)) return "<unknown>";
+            if (!is_integer_type(when_false) && !is_float_type(when_false)) return "<unknown>";
+            if (is_double_float_type(when_true) || is_double_float_type(when_false)) return "double";
+            if (is_single_float_type(when_true) || is_single_float_type(when_false)) return "float";
+            return "int";
+        }
         if (expression.kind == ExprKind::Call && !expression.children.empty()) {
             const Expression& callee = *expression.children[0];
             if (callee.kind == ExprKind::Identifier) {
@@ -4050,6 +4119,9 @@ private:
         case ExprKind::Binary:
             compile_binary(expression);
             return;
+        case ExprKind::Conditional:
+            compile_conditional(expression);
+            return;
         case ExprKind::Call: {
             std::size_t call_expression_before = std::numeric_limits<std::size_t>::max();
             std::size_t call_instruction_after = std::numeric_limits<std::size_t>::max();
@@ -4063,6 +4135,69 @@ private:
             add_diag(*diagnostics_, "XN48C001A", "expression kind is not supported by the N48 integer backend", expression.span);
             return;
         }
+    }
+
+    void compile_conditional(const Expression& expression) {
+        if (expression.children.size() != 3U || !expression.children[0] ||
+            !expression.children[1] || !expression.children[2]) {
+            add_diag(*diagnostics_, "XN115C0001",
+                "malformed conditional expression; expected condition, true arm, and false arm", expression.span);
+            return;
+        }
+        const std::string condition_type = expression_type(*expression.children[0]);
+        const std::string true_type = expression_type(*expression.children[1]);
+        const std::string false_type = expression_type(*expression.children[2]);
+        const std::string result_type = expression_type(expression);
+        if (!is_boolean_type(condition_type)) {
+            add_diag(*diagnostics_, "XN115C0002",
+                "conditional expression condition must have bool type", expression.children[0]->span);
+            return;
+        }
+        if (result_type != "int" && result_type != "float" && result_type != "double") {
+            add_diag(*diagnostics_, "XN115C0002",
+                "conditional expression has no supported numeric result type", expression.span);
+            return;
+        }
+        const bool floating_result = is_float_type(result_type);
+        const bool single_result = is_single_float_type(result_type);
+
+        compile_expression(*expression.children[0]);
+        if (!diagnostics_->empty()) return;
+        code_.insert(code_.end(), {0x48U, 0x85U, 0xC0U}); // test rax,rax
+        const std::size_t false_jump = emit_jump(0x84U); // JZ false arm
+        const std::size_t jcc_instruction = false_jump - 2U;
+        const std::size_t jcc_end = false_jump + 4U;
+        const std::size_t true_entry = code_.size();
+
+        compile_expression(*expression.children[1]);
+        if (!diagnostics_->empty()) return;
+        if (floating_result) emit_convert_expression_to_float(true_type, single_result);
+        const std::size_t true_jump = emit_jump();
+        const std::size_t true_exit = code_.size();
+        const std::size_t false_entry = code_.size();
+
+        compile_expression(*expression.children[2]);
+        if (!diagnostics_->empty()) return;
+        if (floating_result) emit_convert_expression_to_float(false_type, single_result);
+        const std::size_t merge = code_.size();
+
+        if (!patch_rel32(false_jump, false_entry) || !patch_rel32(true_jump, merge)) {
+            add_diag(*diagnostics_, "XN115C0003",
+                "conditional expression branch exceeds rel32 range", expression.span);
+            return;
+        }
+        if (!record_flow_expression_branch_anchor(expression, FlowEdgeKind::ConditionalEvaluateTrue,
+                X64ExpressionBranchEncoding::ConditionalRel32, false,
+                jcc_instruction, false_jump, jcc_end, jcc_instruction, jcc_end) ||
+            !record_flow_expression_branch_anchor(expression, FlowEdgeKind::ConditionalEvaluateFalse,
+                X64ExpressionBranchEncoding::ConditionalRel32, true,
+                jcc_instruction, false_jump, false_entry, jcc_instruction, jcc_end) ||
+            !record_flow_expression_branch_anchor(expression, FlowEdgeKind::ConditionalTrueMerge,
+                X64ExpressionBranchEncoding::UnconditionalRel32, false,
+                true_jump - 1U, true_jump, merge, true_entry, true_exit) ||
+            !record_flow_expression_branch_anchor(expression, FlowEdgeKind::ConditionalFalseMerge,
+                X64ExpressionBranchEncoding::Fallthrough, false,
+                merge, std::numeric_limits<std::size_t>::max(), merge, false_entry, merge)) return;
     }
 
     void compile_binary(const Expression& expression) {
@@ -4589,23 +4724,27 @@ X64ExpressionBranchAnchorValidationResult validate_x64_expression_branch_anchors
     std::map<FlowEdgeId, const FlowEdge*> expression_edges_by_id;
     std::map<std::pair<FlowExpressionId, FlowEdgeKind>, const FlowEdge*> edge_by_expression_kind;
     for (const auto& control : expression_controls) {
+        const bool logical = is_logical_expression_control(control);
+        const bool conditional = is_conditional_expression_control(control);
+        const std::size_t child_count = conditional ? 3U : 2U;
         if (control.id == InvalidFlowExpressionId || control.ast_expression == nullptr ||
-            control.kind != ExprKind::Binary ||
-            (control.operator_text != "&&" && control.operator_text != "||") ||
-            control.ast_expression->kind != control.kind ||
+            (!logical && !conditional) || control.ast_expression->kind != control.kind ||
             control.ast_expression->text != control.operator_text ||
+            control.ast_expression->children.size() != child_count ||
+            std::any_of(control.ast_expression->children.begin(), control.ast_expression->children.end(),
+                [](const std::unique_ptr<Expression>& child) { return !child; }) ||
             !controls.emplace(control.id, &control).second) {
             return fail("Expression control identity is invalid, duplicated, or missing its exact AST binding");
         }
     }
     for (const auto& edge : edges) {
         if (edge.domain != FlowEdgeDomain::Expression) continue;
-        const bool supported_kind = edge.kind == FlowEdgeKind::ExpressionEvaluateRhs ||
-            edge.kind == FlowEdgeKind::ExpressionShortCircuit ||
-            edge.kind == FlowEdgeKind::ExpressionRhsMerge ||
-            edge.kind == FlowEdgeKind::ExpressionShortMerge;
+        const auto control_it = controls.find(edge.expression_id);
+        const bool supported_kind = control_it != controls.end() &&
+            ((is_logical_expression_control(*control_it->second) && is_logical_expression_edge_kind(edge.kind)) ||
+             (is_conditional_expression_control(*control_it->second) && is_conditional_expression_edge_kind(edge.kind)));
         if (!supported_kind || edge.id == InvalidFlowEdgeId ||
-            controls.find(edge.expression_id) == controls.end() || !edge.machine_emission_required ||
+            control_it == controls.end() || !edge.machine_emission_required ||
             !expression_edges_by_id.emplace(edge.id, &edge).second ||
             !edge_by_expression_kind.emplace(std::make_pair(edge.expression_id, edge.kind), &edge).second) {
             return fail("Expression Edge identity is invalid, duplicated, unsupported, or unbound");
@@ -4661,6 +4800,61 @@ X64ExpressionBranchAnchorValidationResult validate_x64_expression_branch_anchors
             const auto found = group_it->second.find(kind);
             return found == group_it->second.end() ? nullptr : found->second;
         };
+        const auto* control = control_item.second;
+        if (is_conditional_expression_control(*control)) {
+            const auto* true_split = get(FlowEdgeKind::ConditionalEvaluateTrue);
+            const auto* false_split = get(FlowEdgeKind::ConditionalEvaluateFalse);
+            const auto* true_merge = get(FlowEdgeKind::ConditionalTrueMerge);
+            const auto* false_merge = get(FlowEdgeKind::ConditionalFalseMerge);
+            if (!true_split || !false_split || !true_merge || !false_merge)
+                return fail("Conditional expression branch-anchor group is missing a required semantic edge");
+            if (true_split->encoding != X64ExpressionBranchEncoding::ConditionalRel32 || true_split->conditional_taken ||
+                false_split->encoding != X64ExpressionBranchEncoding::ConditionalRel32 || !false_split->conditional_taken ||
+                true_split->instruction_offset != false_split->instruction_offset ||
+                true_split->displacement_offset != false_split->displacement_offset ||
+                true_split->source_block_begin_offset != false_split->source_block_begin_offset ||
+                true_split->source_block_end_offset != false_split->source_block_end_offset ||
+                true_merge->encoding != X64ExpressionBranchEncoding::UnconditionalRel32 || true_merge->conditional_taken ||
+                false_merge->encoding != X64ExpressionBranchEncoding::Fallthrough || false_merge->conditional_taken)
+                return fail("Conditional expression Jcc pair or true/false merge encoding is inconsistent");
+            if (true_split->instruction_offset + 2U != true_split->displacement_offset ||
+                static_cast<std::uint64_t>(true_split->instruction_offset) + 6U > function_code.size() ||
+                function_code[true_split->instruction_offset] != 0x0FU ||
+                function_code[true_split->instruction_offset + 1U] != 0x84U ||
+                true_split->target_offset != true_split->displacement_offset + 4U ||
+                false_split->target_offset != false_merge->source_block_begin_offset ||
+                true_split->target_offset != true_merge->source_block_begin_offset)
+                return fail("Conditional expression JZ opcode, fallthrough boundary, or arm entry is invalid");
+            std::uint32_t false_target = 0U;
+            if (!decode_rel32(false_split->displacement_offset, false_target) ||
+                false_target != false_split->target_offset)
+                return fail("Conditional expression JZ taken rel32 does not resolve to the false-arm entry");
+            if (true_merge->instruction_offset + 1U != true_merge->displacement_offset ||
+                true_merge->instruction_offset >= function_code.size() ||
+                function_code[true_merge->instruction_offset] != 0xE9U ||
+                true_merge->source_block_begin_offset > true_merge->instruction_offset ||
+                true_merge->source_block_end_offset != true_merge->instruction_offset + 5U)
+                return fail("Conditional true-arm merge JMP opcode or source-block range is invalid");
+            std::uint32_t true_target = 0U;
+            if (!decode_rel32(true_merge->displacement_offset, true_target) ||
+                true_target != true_merge->target_offset || true_target != false_merge->target_offset ||
+                false_merge->instruction_offset != false_merge->target_offset ||
+                false_merge->source_block_end_offset != false_merge->target_offset ||
+                false_merge->source_block_begin_offset > false_merge->target_offset)
+                return fail("Conditional true/false merge targets or fallthrough boundaries disagree");
+            const auto* true_edge = edge_by_expression_kind.at({expression_id, FlowEdgeKind::ConditionalEvaluateTrue});
+            const auto* false_edge = edge_by_expression_kind.at({expression_id, FlowEdgeKind::ConditionalEvaluateFalse});
+            const auto* true_merge_edge = edge_by_expression_kind.at({expression_id, FlowEdgeKind::ConditionalTrueMerge});
+            const auto* false_merge_edge = edge_by_expression_kind.at({expression_id, FlowEdgeKind::ConditionalFalseMerge});
+            if (true_edge->from_block_id != false_edge->from_block_id ||
+                true_edge->to_block_id == false_edge->to_block_id ||
+                true_merge_edge->to_block_id != false_merge_edge->to_block_id ||
+                true_merge_edge->from_block_id == false_merge_edge->from_block_id ||
+                true_merge_edge->analysis_feasible != true_edge->analysis_feasible ||
+                false_merge_edge->analysis_feasible != false_edge->analysis_feasible)
+                return fail("Conditional branch anchors do not map to the exact four-edge split/merge topology");
+            continue;
+        }
         const auto* rhs = get(FlowEdgeKind::ExpressionEvaluateRhs);
         const auto* short_edge = get(FlowEdgeKind::ExpressionShortCircuit);
         const auto* rhs_merge = get(FlowEdgeKind::ExpressionRhsMerge);
@@ -4678,7 +4872,6 @@ X64ExpressionBranchAnchorValidationResult validate_x64_expression_branch_anchors
             short_merge->encoding != X64ExpressionBranchEncoding::Fallthrough || short_merge->conditional_taken) {
             return fail("Logical expression Jcc pair or RHS/short-result merge encoding is inconsistent");
         }
-        const auto* control = control_item.second;
         const std::uint8_t expected_jcc = control->operator_text == "&&" ? 0x84U : 0x85U;
         if (rhs->instruction_offset + 2U != rhs->displacement_offset ||
             static_cast<std::uint64_t>(rhs->instruction_offset) + 6U > function_code.size() ||
@@ -4740,48 +4933,60 @@ X64ExpressionEdgeOccupancyValidationResult validate_x64_expression_edge_occupanc
     if (function_code.size() > std::numeric_limits<std::uint32_t>::max())
         return fail("Expression occupancy validation exceeds the 32-bit code-offset format");
 
+    std::map<FlowExpressionId, const FlowExpressionControl*> all_controls;
     std::map<FlowExpressionId, const FlowExpressionControl*> controls;
     for (const auto& control : expression_controls) {
+        const bool logical = is_logical_expression_control(control);
+        const bool conditional = is_conditional_expression_control(control);
+        const std::size_t child_count = conditional ? 3U : 2U;
         if (control.id == InvalidFlowExpressionId || control.ast_expression == nullptr ||
-            control.kind != ExprKind::Binary ||
-            (control.operator_text != "&&" && control.operator_text != "||") ||
-            control.ast_expression->kind != control.kind ||
+            (!logical && !conditional) || control.ast_expression->kind != control.kind ||
             control.ast_expression->text != control.operator_text ||
-            control.ast_expression->children.size() != 2U ||
-            !control.ast_expression->children[0] || !control.ast_expression->children[1] ||
-            !controls.emplace(control.id, &control).second)
+            control.ast_expression->children.size() != child_count ||
+            std::any_of(control.ast_expression->children.begin(), control.ast_expression->children.end(),
+                [](const std::unique_ptr<Expression>& child) { return !child; }) ||
+            !all_controls.emplace(control.id, &control).second)
             return fail("Expression occupancy control identity is invalid, duplicated, or not bound to its exact AST");
+        if (logical) controls.emplace(control.id, &control);
     }
 
     std::set<FlowEdgeId> all_edge_ids;
+    std::set<FlowEdgeId> conditional_edge_ids;
     std::map<FlowEdgeId, const FlowEdge*> expression_edges;
     std::map<std::pair<FlowExpressionId, FlowEdgeKind>, const FlowEdge*> edge_groups;
     for (const auto& edge : edges) {
         if (edge.id == InvalidFlowEdgeId || !all_edge_ids.insert(edge.id).second)
             return fail("Flow graph contains an invalid or duplicate FlowEdgeId");
         if (edge.domain != FlowEdgeDomain::Expression) continue;
-        const bool supported_kind = edge.kind == FlowEdgeKind::ExpressionEvaluateRhs ||
-            edge.kind == FlowEdgeKind::ExpressionShortCircuit ||
-            edge.kind == FlowEdgeKind::ExpressionRhsMerge ||
-            edge.kind == FlowEdgeKind::ExpressionShortMerge;
-        if (!supported_kind || !edge.machine_emission_required ||
-            controls.find(edge.expression_id) == controls.end() ||
+        const auto control_it = all_controls.find(edge.expression_id);
+        if (control_it == all_controls.end() || !edge.machine_emission_required)
+            return fail("Expression occupancy FlowEdge is missing its control or machine-emission identity");
+        if (is_conditional_expression_edge_kind(edge.kind)) {
+            if (!is_conditional_expression_control(*control_it->second) ||
+                !conditional_edge_ids.insert(edge.id).second)
+                return fail("Expression occupancy encountered an unbound conditional FlowEdge");
+            continue;
+        }
+        if (!is_logical_expression_edge_kind(edge.kind) ||
+            !is_logical_expression_control(*control_it->second) ||
             !expression_edges.emplace(edge.id, &edge).second ||
             !edge_groups.emplace(std::make_pair(edge.expression_id, edge.kind), &edge).second)
             return fail("Expression occupancy FlowEdge is unsupported, duplicated, or unbound");
     }
     const std::size_t expected_count = controls.size() * 4U;
-    if (expression_edges.size() != expected_count || captures.size() != expected_count ||
-        branch_anchors.size() != expected_count)
-        return fail("Expression occupancy, branch-anchor, and machine-emitted FlowEdge cardinalities differ");
+    if (expression_edges.size() != expected_count || captures.size() != expected_count)
+        return fail("Logical Expression occupancy and machine-emitted FlowEdge cardinalities differ");
 
     std::map<FlowEdgeId, const X64ExpressionBranchAnchor*> anchors_by_edge;
     for (const auto& anchor : branch_anchors) {
+        if (conditional_edge_ids.find(anchor.edge_id) != conditional_edge_ids.end()) continue;
         if (anchor.function_index != function_index ||
             expression_edges.find(anchor.edge_id) == expression_edges.end() ||
             !anchors_by_edge.emplace(anchor.edge_id, &anchor).second)
-            return fail("Expression branch anchor has a wrong function/edge identity or is duplicated");
+            return fail("Logical Expression branch anchor has a wrong function/edge identity or is duplicated");
     }
+    if (anchors_by_edge.size() != expected_count)
+        return fail("Logical Expression branch-anchor set is incomplete or contains extras");
 
     std::map<FlowEdgeId, const X64ExpressionEdgeOccupancyCapture*> captures_by_edge;
     std::map<FlowExpressionId, std::map<FlowEdgeKind, const X64ExpressionEdgeOccupancyCapture*>> capture_groups;
@@ -4900,47 +5105,59 @@ X64PersistentFlowXmmValidationResult validate_x64_persistent_flow_xmm_edge_captu
         result.diagnostics.push_back(message);
         return result;
     };
+    std::map<FlowExpressionId, const FlowExpressionControl*> all_controls;
     std::map<FlowExpressionId, const FlowExpressionControl*> controls;
     for (const auto& control : expression_controls) {
+        const bool logical = is_logical_expression_control(control);
+        const bool conditional = is_conditional_expression_control(control);
+        const std::size_t child_count = conditional ? 3U : 2U;
         if (control.id == InvalidFlowExpressionId || control.ast_expression == nullptr ||
-            control.kind != ExprKind::Binary ||
-            (control.operator_text != "&&" && control.operator_text != "||") ||
-            control.ast_expression->kind != control.kind ||
+            (!logical && !conditional) || control.ast_expression->kind != control.kind ||
             control.ast_expression->text != control.operator_text ||
-            control.ast_expression->children.size() != 2U ||
-            !control.ast_expression->children[0] || !control.ast_expression->children[1] ||
-            !controls.emplace(control.id, &control).second)
+            control.ast_expression->children.size() != child_count ||
+            std::any_of(control.ast_expression->children.begin(), control.ast_expression->children.end(),
+                [](const std::unique_ptr<Expression>& child) { return !child; }) ||
+            !all_controls.emplace(control.id, &control).second)
             return fail("Persistent Flow-XMM control identity is invalid, duplicated, or not bound to its exact AST");
+        if (logical) controls.emplace(control.id, &control);
     }
     std::map<FlowEdgeId, const FlowEdge*> expression_edges;
     std::map<std::pair<FlowExpressionId, FlowEdgeKind>, const FlowEdge*> edge_groups;
     std::set<FlowEdgeId> all_edge_ids;
+    std::set<FlowEdgeId> conditional_edge_ids;
     for (const auto& edge : edges) {
         if (edge.id == InvalidFlowEdgeId || !all_edge_ids.insert(edge.id).second)
             return fail("Flow graph contains an invalid or duplicate FlowEdgeId");
         if (edge.domain != FlowEdgeDomain::Expression) continue;
-        const bool supported_kind = edge.kind == FlowEdgeKind::ExpressionEvaluateRhs ||
-            edge.kind == FlowEdgeKind::ExpressionShortCircuit ||
-            edge.kind == FlowEdgeKind::ExpressionRhsMerge ||
-            edge.kind == FlowEdgeKind::ExpressionShortMerge;
-        if (!supported_kind || !edge.machine_emission_required ||
-            controls.find(edge.expression_id) == controls.end() ||
+        const auto control_it = all_controls.find(edge.expression_id);
+        if (control_it == all_controls.end() || !edge.machine_emission_required)
+            return fail("Persistent Flow-XMM FlowEdge is missing its exact control/emission identity");
+        if (is_conditional_expression_edge_kind(edge.kind)) {
+            if (!is_conditional_expression_control(*control_it->second) ||
+                !conditional_edge_ids.insert(edge.id).second)
+                return fail("Persistent Flow-XMM encountered an unbound conditional FlowEdge");
+            continue;
+        }
+        if (!is_logical_expression_edge_kind(edge.kind) ||
+            !is_logical_expression_control(*control_it->second) ||
             !expression_edges.emplace(edge.id, &edge).second ||
             !edge_groups.emplace(std::make_pair(edge.expression_id, edge.kind), &edge).second)
             return fail("Persistent Flow-XMM FlowEdge is unsupported, duplicated, or unbound");
     }
     const std::size_t expected_count = controls.size() * 4U;
-    if (expression_edges.size() != expected_count || captures.size() != expected_count ||
-        branch_anchors.size() != expected_count)
-        return fail("Persistent Flow-XMM, expression branch-anchor, and machine-emitted FlowEdge cardinalities differ");
+    if (expression_edges.size() != expected_count || captures.size() != expected_count)
+        return fail("Persistent Flow-XMM and logical machine-emitted FlowEdge cardinalities differ");
 
     std::map<FlowEdgeId, const X64ExpressionBranchAnchor*> anchors_by_edge;
     for (const auto& anchor : branch_anchors) {
+        if (conditional_edge_ids.find(anchor.edge_id) != conditional_edge_ids.end()) continue;
         if (anchor.function_index != function_index ||
             expression_edges.find(anchor.edge_id) == expression_edges.end() ||
             !anchors_by_edge.emplace(anchor.edge_id, &anchor).second)
-            return fail("Persistent Flow-XMM branch anchor has a wrong function/edge identity or is duplicated");
+            return fail("Persistent Flow-XMM logical branch anchor has a wrong function/edge identity or is duplicated");
     }
+    if (anchors_by_edge.size() != expected_count)
+        return fail("Persistent Flow-XMM logical branch-anchor set is incomplete or contains extras");
 
     const auto same_value = [](const X64PersistentFlowXmmLiveValue& left,
                                const X64PersistentFlowXmmLiveValue& right) {

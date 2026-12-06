@@ -417,6 +417,41 @@ private:
             }
             return ExpressionResult{tail, std::nullopt};
         }
+        case ExprKind::Conditional: {
+            if (expression.children.size() != 3U || !expression.children[0] ||
+                !expression.children[1] || !expression.children[2]) {
+                return ExpressionResult{InvalidFlowBlockId, std::nullopt};
+            }
+            const FlowExpressionId id = expression_control_id(expression);
+            if (id == InvalidFlowExpressionId) return ExpressionResult{InvalidFlowBlockId, std::nullopt};
+            const ExpressionResult condition = read_expression(
+                *expression.children[0], block, emit_owner_mutation);
+            if (condition.exit_block == InvalidFlowBlockId) return condition;
+            const FlowBlockId true_entry = add_block(expression.children[1]->span);
+            const FlowBlockId false_entry = add_block(expression.children[2]->span);
+            const FlowBlockId merge = add_block(expression.span);
+            const bool true_feasible = !condition.known_boolean_result || *condition.known_boolean_result;
+            const bool false_feasible = !condition.known_boolean_result || !*condition.known_boolean_result;
+            add_edge(condition.exit_block, true_entry, FlowEdgeKind::ConditionalEvaluateTrue,
+                InvalidFlowControlStatementId, InvalidFlowControlConstructId, expression.span,
+                FlowEdgeDomain::Expression, id, true_feasible, true);
+            add_edge(condition.exit_block, false_entry, FlowEdgeKind::ConditionalEvaluateFalse,
+                InvalidFlowControlStatementId, InvalidFlowControlConstructId, expression.span,
+                FlowEdgeDomain::Expression, id, false_feasible, true);
+            const ExpressionResult true_result = read_expression(
+                *expression.children[1], true_entry, emit_owner_mutation);
+            if (true_result.exit_block == InvalidFlowBlockId) return true_result;
+            const ExpressionResult false_result = read_expression(
+                *expression.children[2], false_entry, emit_owner_mutation);
+            if (false_result.exit_block == InvalidFlowBlockId) return false_result;
+            add_edge(true_result.exit_block, merge, FlowEdgeKind::ConditionalTrueMerge,
+                InvalidFlowControlStatementId, InvalidFlowControlConstructId, expression.span,
+                FlowEdgeDomain::Expression, id, true_feasible, true);
+            add_edge(false_result.exit_block, merge, FlowEdgeKind::ConditionalFalseMerge,
+                InvalidFlowControlStatementId, InvalidFlowControlConstructId, expression.span,
+                FlowEdgeDomain::Expression, id, false_feasible, true);
+            return ExpressionResult{merge, std::nullopt};
+        }
         case ExprKind::List:
         case ExprKind::Index: {
             FlowBlockId tail = block;
