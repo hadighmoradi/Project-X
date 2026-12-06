@@ -286,7 +286,8 @@ private:
             }
             return roots_of(*expression.children[0], state);
         case ExprKind::Binary:
-        case ExprKind::List: {
+        case ExprKind::List:
+        case ExprKind::Conditional: {
             RootSet roots;
             for (const auto& child : expression.children) {
                 if (child) union_into(roots, roots_of(*child, state));
@@ -477,6 +478,17 @@ private:
     void analyze_expression(const Expression& expression, FlowState& state) {
         if (expression.kind == ExprKind::Identifier) {
             check_stale_alias(expression, state);
+            return;
+        }
+        if (expression.kind == ExprKind::Conditional) {
+            if (expression.children.size() != 3U || !expression.children[0] ||
+                !expression.children[1] || !expression.children[2]) return;
+            analyze_expression(*expression.children[0], state);
+            FlowState true_state = state;
+            FlowState false_state = state;
+            analyze_expression(*expression.children[1], true_state);
+            analyze_expression(*expression.children[2], false_state);
+            state = merge_states(true_state, false_state);
             return;
         }
         if (expression.kind == ExprKind::Call) {

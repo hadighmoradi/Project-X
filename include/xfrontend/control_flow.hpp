@@ -54,7 +54,11 @@ enum class FlowEdgeKind : std::uint8_t {
     ExpressionEvaluateRhs,
     ExpressionShortCircuit,
     ExpressionRhsMerge,
-    ExpressionShortMerge
+    ExpressionShortMerge,
+    ConditionalEvaluateTrue,
+    ConditionalEvaluateFalse,
+    ConditionalTrueMerge,
+    ConditionalFalseMerge
 };
 
 enum class FlowEdgeDomain : std::uint8_t {

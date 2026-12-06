@@ -22,7 +22,8 @@ enum class ExprKind {
     Call,
     Member,
     Index,
-    List
+    List,
+    Conditional
 };
 
 struct Expression {
