@@ -10,14 +10,16 @@ Project X is an experimental compiled-language project. The current repository c
 - Source text can be parsed into a `CompilationUnit`.
 - The frontend performs semantic and control-flow analysis for the implemented language constructs.
 - The control-flow model represents statement branches and expression-level paths for short-circuit logical operators, including `&&` and `||`.
+- Typed conditional expressions (`condition ? when_true : when_false`) require a boolean condition and numeric scalar result arms; the result follows the compiler's numeric promotion rules.
+- Lifetime analysis treats conditional arms as alternative paths and combines their resulting states after the expression.
 - The Windows x64 code-generation path emits AMD64 COFF object modules and a deterministic link plan. The platform linker produces the final PE32+ executable.
 - The repository includes regression suites for the frontend, control-flow analysis, native code generation, and object emission.
 
 ## Recent development
 
-Recent N114 work makes short-circuit expression paths explicit in the control-flow model. It preserves expression-edge identity, distinguishes analysis-feasible paths from paths needed by machine-code generation, and tracks native branch locations through code layout. The aim is to make control-flow and branch-target handling easier to validate and maintain.
+N114 made short-circuit expression paths explicit in the control-flow model. N115 adds typed conditional expressions: a boolean condition selects between two numeric scalar arms, with the result determined by the compiler's existing numeric promotion rules. The two arms are represented as separate expression paths, and lifetime analysis combines the states produced by those alternatives.
 
-See the [N114 expression control-flow milestone](milestones/N114_EXPRESSION_CONTROL_FLOW_2026-11-27.md) for the technical overview.
+See the [N114 expression control-flow milestone](milestones/N114_EXPRESSION_CONTROL_FLOW_2026-11-27.md) and the [N115 typed conditional expression milestone](milestones/N115_TYPED_CONDITIONAL_EXPRESSION.md) for technical overviews.
 
 ## Still in development
 
