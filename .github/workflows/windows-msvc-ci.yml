@@ -1,0 +1,112 @@
+name: Windows MSVC Full Regression
+
+on:
+  pull_request:
+    branches: [main]
+  push:
+    branches: [main]
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+jobs:
+  windows-msvc:
+    name: Windows x64 / MSVC / Release
+    runs-on: windows-2022
+    timeout-minutes: 360
+
+    steps:
+      - name: Checkout
+        uses: actions/checkout@v4
+
+      - name: Record toolchain
+        shell: pwsh
+        run: |
+          New-Item -ItemType Directory -Force build/ci-reports | Out-Null
+          cmake --version | Tee-Object build/ci-reports/toolchain.txt
+          Add-Content build/ci-reports/toolchain.txt ""
+          Add-Content build/ci-reports/toolchain.txt "Visual Studio installation:"
+          $vswhere = "${env:ProgramFiles(x86)}\Microsoft Visual Studio\Installer\vswhere.exe"
+          if (Test-Path $vswhere) {
+            & $vswhere -latest -products '*' -property installationVersion |
+              Tee-Object -Append build/ci-reports/toolchain.txt
+            & $vswhere -latest -products '*' -property installationPath |
+              Tee-Object -Append build/ci-reports/toolchain.txt
+          } else {
+            Add-Content build/ci-reports/toolchain.txt "vswhere.exe not found"
+          }
+
+      - name: Configure x64 Release
+        shell: pwsh
+        run: |
+          cmake -S . -B build -G "Visual Studio 17 2022" -A x64 -DCMAKE_CONFIGURATION_TYPES=Release
+          if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
+
+      - name: Build all acceptance targets
+        shell: pwsh
+        run: |
+          $targets = @(
+            "xfrontend_tests",
+            "xfrontend_tests_n102_n107",
+            "xfrontend_tests_n108",
+            "xfrontend_tests_n109a",
+            "xfrontend_tests_n109b_n110a",
+            "xfrontend_tests_n111",
+            "xfrontend_tests_n112",
+            "xfrontend_tests_n113",
+            "xfrontend_tests_n114_b13b",
+            "xfrontend_tests_n115"
+          )
+          cmake --build build --config Release --parallel --target $targets
+          if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
+
+      - name: Run cumulative full regression (CTest)
+        shell: pwsh
+        run: |
+          $reportDir = Join-Path $env:GITHUB_WORKSPACE "build/ci-reports/full-regression"
+          New-Item -ItemType Directory -Force $reportDir | Out-Null
+          $env:X_TEST_REPORT_DIR = $reportDir
+          ctest --test-dir build -C Release --output-on-failure
+          if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
+
+      - name: Run all nine focused regression cohorts
+        shell: pwsh
+        run: |
+          $suites = @(
+            "xfrontend_tests_n102_n107",
+            "xfrontend_tests_n108",
+            "xfrontend_tests_n109a",
+            "xfrontend_tests_n109b_n110a",
+            "xfrontend_tests_n111",
+            "xfrontend_tests_n112",
+            "xfrontend_tests_n113",
+            "xfrontend_tests_n114_b13b",
+            "xfrontend_tests_n115"
+          )
+          foreach ($suite in $suites) {
+            Write-Host "=== Running $suite ==="
+            $reportDir = Join-Path $env:GITHUB_WORKSPACE "build/ci-reports/$suite"
+            New-Item -ItemType Directory -Force $reportDir | Out-Null
+            $env:X_TEST_REPORT_DIR = (Resolve-Path $reportDir).Path
+            $exe = Join-Path $env:GITHUB_WORKSPACE "build/Release/$suite.exe"
+            if (-not (Test-Path $exe)) {
+              throw "Expected test executable not found: $exe"
+            }
+            & $exe
+            $exitCode = $LASTEXITCODE
+            if ($exitCode -ne 0) {
+              throw "$suite failed with exit code $exitCode"
+            }
+          }
+
+      - name: Upload build and regression reports
+        if: always()
+        uses: actions/upload-artifact@v4
+        with:
+          name: windows-msvc-regression-reports
+          path: |
+            build/ci-reports/**
+            build/reports/**
+          if-no-files-found: warn
+          retention-days: 30
