@@ -23,15 +23,18 @@ I have looked at languages and tools that do different things well. These are id
 
 | Language or tool | What I like about it | What I want to bring to X |
 |---|---|---|
-| **Visual Basic** | Friendly, easy-to-read syntax | Make everyday code feel simple and familiar |
-| **C** | Direct access to the system and native performance | Keep low-level control available and use C as a performance reference |
-| **Delphi / Lazarus** | A complete development environment and visual form designer | Make it easy to build Windows apps with an IDE and a visual designer |
+| **Visual Basic** | Simple, readable code | Keep everyday X code clear and approachable |
+| **C** | Direct system access and low-level control | Keep native and systems programming possible |
+| **PureBasic** | Short, straightforward APIs for creating windows and controls | Make GUI code concise and approachable |
+| **Lazarus** | A practical visual IDE and form-design workflow | Use it as the main reference for the layout of the X development environment |
+| **Delphi** | A separate example of a complete RAD environment and visual form workflow | Compare its IDE, component palette, property editor, and event workflow |
 | **Python** | Straightforward code and helpful high-level libraries | Make common tasks easy without requiring a Python-style interpreter |
 | **Rust** | Careful handling of types, errors, and resource ownership | Make resource lifetime and errors clear and predictable |
 | **Windows Batch / CMD** | Short commands for files, folders, and running programs | Give common system tasks simple names and easy-to-use APIs |
-| **PureBasic** | A direct way to create GUI applications | Keep GUI code approachable |
 
-C and C++ are also useful points of comparison for native performance and low-level control. The goal is not to imitate their syntax in every detail.
+Visual Basic, PureBasic, Lazarus, and Delphi each provide visual form-design tools. Their shared workflow—placing controls on a form, setting properties, and connecting events to code—is a common reference for the future X designer. Their roles in the design are different: Visual Basic informs code readability, PureBasic informs concise window/control APIs, Lazarus is the main reference for the X IDE layout, and Delphi is a separate environment for comparison.
+
+C is the language-design reference in this list. C++17 is the implementation language currently used to build the experimental compiler; it is not a separate source of language-design ideas.
 
 ## A quick look at the code
 
