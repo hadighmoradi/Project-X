@@ -45,9 +45,9 @@ I call the project **X** for now; its final name is still open. The repository i
 
 ## Current development
 
-The latest compiler work improves expression-level control-flow handling for short-circuit logical operators such as `&&` and `||`. The frontend now represents the paths through these expressions explicitly, while control-flow analysis distinguishes paths that can execute from paths that are retained for correct native-code generation. The x64 backend tracks the corresponding branch locations as emitted code is laid out.
+Recent compiler work includes explicit control-flow paths for short-circuit logical expressions and the typed conditional expression `condition ? when_true : when_false`. The conditional requires a boolean condition and numeric scalar result arms; the result follows the compiler's existing numeric promotion rules. Its two arms are represented as alternative expression paths, and lifetime analysis combines their resulting states.
 
-This is an implementation milestone in the compiler. It does not mean that the complete X language, runtime, standard library, IDE, or visual form designer is finished. See the [N114 expression control-flow milestone](docs/milestones/N114_EXPRESSION_CONTROL_FLOW_2026-11-27.md) and the [current project status](docs/STATUS.md).
+These are compiler implementation milestones, not a claim that the complete X language, runtime, standard library, IDE, or visual form designer is finished. See the [N114 expression control-flow milestone](docs/milestones/N114_EXPRESSION_CONTROL_FLOW_2026-11-27.md), the [N115 typed conditional expression milestone](docs/milestones/N115_TYPED_CONDITIONAL_EXPRESSION.md), and the [current project status](docs/STATUS.md).
 
 ## Architecture
 
