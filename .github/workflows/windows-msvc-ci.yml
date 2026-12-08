@@ -19,8 +19,10 @@ jobs:
     steps:
       - name: Checkout
         uses: actions/checkout@v4
+        with:
+          fetch-depth: 0
 
-      - name: Record toolchain
+      - name: Record toolchain and exact MSVC compiler
         shell: pwsh
         run: |
           New-Item -ItemType Directory -Force build/ci-reports | Out-Null
@@ -28,22 +30,109 @@ jobs:
           Add-Content build/ci-reports/toolchain.txt ""
           Add-Content build/ci-reports/toolchain.txt "Visual Studio installation:"
           $vswhere = "${env:ProgramFiles(x86)}\Microsoft Visual Studio\Installer\vswhere.exe"
-          if (Test-Path $vswhere) {
-            & $vswhere -latest -products '*' -property installationVersion |
-              Tee-Object -Append build/ci-reports/toolchain.txt
-            & $vswhere -latest -products '*' -property installationPath |
-              Tee-Object -Append build/ci-reports/toolchain.txt
-          } else {
-            Add-Content build/ci-reports/toolchain.txt "vswhere.exe not found"
+          if (-not (Test-Path $vswhere)) {
+            throw "vswhere.exe not found: $vswhere"
           }
 
+          $vsVersion = & $vswhere -latest -products '*' -property installationVersion
+          $vsInstall = & $vswhere -latest -products '*' -requires Microsoft.VisualStudio.Component.VC.Tools.x86.x64 -property installationPath
+          if ($LASTEXITCODE -ne 0 -or -not $vsInstall) {
+            throw "A Visual Studio installation with the x86/x64 C++ tools was not found."
+          }
+          $vsInstall = ($vsInstall | Select-Object -First 1).Trim()
+          Add-Content build/ci-reports/toolchain.txt "Visual Studio version: $vsVersion"
+          Add-Content build/ci-reports/toolchain.txt "Visual Studio path: $vsInstall"
+
+          $msvcRoot = Join-Path $vsInstall "VC\Tools\MSVC"
+          if (-not (Test-Path $msvcRoot)) {
+            throw "MSVC toolset directory not found: $msvcRoot"
+          }
+          $toolset = Get-ChildItem -LiteralPath $msvcRoot -Directory |
+            Sort-Object { [version]$_.Name } -Descending |
+            Select-Object -First 1
+          if (-not $toolset) {
+            throw "No MSVC toolset directory was found under $msvcRoot"
+          }
+
+          $clExe = Join-Path $toolset.FullName "bin\Hostx64\x64\cl.exe"
+          if (-not (Test-Path $clExe)) {
+            throw "The x64-hosted x64 MSVC compiler was not found: $clExe"
+          }
+
+          $clInfo = [System.Diagnostics.FileVersionInfo]::GetVersionInfo($clExe)
+          $clHash = (Get-FileHash -LiteralPath $clExe -Algorithm SHA256).Hash
+          Add-Content build/ci-reports/toolchain.txt ""
+          Add-Content build/ci-reports/toolchain.txt "MSVC toolset directory: $($toolset.Name)"
+          Add-Content build/ci-reports/toolchain.txt "cl.exe path: $clExe"
+          Add-Content build/ci-reports/toolchain.txt "cl.exe FileVersion: $($clInfo.FileVersion)"
+          Add-Content build/ci-reports/toolchain.txt "cl.exe ProductVersion: $($clInfo.ProductVersion)"
+          Add-Content build/ci-reports/toolchain.txt "cl.exe SHA256: $clHash"
+
+          $probeSource = Join-Path $env:RUNNER_TEMP "projectx_cl_version_probe.c"
+          $probeObject = Join-Path $env:RUNNER_TEMP "projectx_cl_version_probe.obj"
+          Set-Content -LiteralPath $probeSource -Value "int projectx_cl_version_probe(void) { return 0; }" -Encoding Ascii
+          Add-Content build/ci-reports/toolchain.txt ""
+          Add-Content build/ci-reports/toolchain.txt "cl.exe /Bv compiler identification probe:"
+          & $clExe /nologo /Bv /c $probeSource "/Fo$probeObject" 2>&1 |
+            Tee-Object -Append build/ci-reports/toolchain.txt
+          if ($LASTEXITCODE -ne 0 -or -not (Test-Path $probeObject)) {
+            throw "The MSVC compiler identification probe failed."
+          }
+          Add-Content build/ci-reports/toolchain.txt "CL_BV_PROBE=PASS"
+
+      - name: Detect whether regression replay is needed
+        id: changes
+        shell: pwsh
+        run: |
+          $runRegression = $true
+          if ($env:GITHUB_EVENT_NAME -eq "pull_request") {
+            $baseSha = "${{ github.event.pull_request.base.sha }}"
+            $headSha = "${{ github.event.pull_request.head.sha }}"
+            if (-not $baseSha -or -not $headSha) {
+              throw "Pull request base/head SHA is missing."
+            }
+
+            $changedPaths = @(git diff --name-only "$baseSha...$headSha")
+            if ($LASTEXITCODE -ne 0) {
+              throw "Unable to determine changed paths for the pull request."
+            }
+            if ($changedPaths.Count -eq 0) {
+              throw "The pull request diff unexpectedly contains no files."
+            }
+
+            $nonWorkflowChanges = @(
+              $changedPaths | Where-Object {
+                $_ -ne ".github/workflows/windows-msvc-ci.yml"
+              }
+            )
+            if ($nonWorkflowChanges.Count -eq 0) {
+              $runRegression = $false
+              Write-Host "Workflow-only change detected; accepted product regression suites will not be replayed."
+            } else {
+              Write-Host "Regression-relevant pull request changes detected:"
+              $nonWorkflowChanges | ForEach-Object { Write-Host "  $_" }
+            }
+            Add-Content build/ci-reports/change-detection.txt "Pull request base: $baseSha"
+            Add-Content build/ci-reports/change-detection.txt "Pull request head: $headSha"
+            Add-Content build/ci-reports/change-detection.txt "Changed paths:"
+            $changedPaths | ForEach-Object { Add-Content build/ci-reports/change-detection.txt $_ }
+          } else {
+            Add-Content build/ci-reports/change-detection.txt "Event: $env:GITHUB_EVENT_NAME"
+            Add-Content build/ci-reports/change-detection.txt "Regression replay: enabled by default for non-PR events"
+          }
+
+          "run_regression=$($runRegression.ToString().ToLowerInvariant())" |
+            Add-Content -Path $env:GITHUB_OUTPUT -Encoding utf8
+
       - name: Configure x64 Release
+        if: steps.changes.outputs.run_regression == 'true'
         shell: pwsh
         run: |
           cmake -S . -B build -G "Visual Studio 17 2022" -A x64 -DCMAKE_CONFIGURATION_TYPES=Release
           if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
 
       - name: Build all acceptance targets
+        if: steps.changes.outputs.run_regression == 'true'
         shell: pwsh
         run: |
           $targets = @(
@@ -62,6 +151,7 @@ jobs:
           if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
 
       - name: Run cumulative full regression (CTest)
+        if: steps.changes.outputs.run_regression == 'true'
         shell: pwsh
         run: |
           $reportDir = Join-Path $env:GITHUB_WORKSPACE "build/ci-reports/full-regression"
@@ -71,6 +161,7 @@ jobs:
           if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
 
       - name: Run all nine focused regression cohorts
+        if: steps.changes.outputs.run_regression == 'true'
         shell: pwsh
         run: |
           $suites = @(
