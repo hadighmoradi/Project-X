@@ -723,6 +723,29 @@ std::unique_ptr<Expression> Parser::parse_expression(int min_precedence) {
         combined->children.push_back(std::move(right));
         left = std::move(combined);
     }
+    if (min_precedence <= 1 && match_operator("?")) {
+        auto when_true = parse_expression(1);
+        if (!when_true) {
+            add_error("XPARSE0038", "Expected expression after '?' in conditional expression", peek().span);
+            return nullptr;
+        }
+        if (!expect(TokenKind::Colon, "Expected ':' between conditional expression arms")) {
+            return nullptr;
+        }
+        auto when_false = parse_expression(1);
+        if (!when_false) {
+            add_error("XPARSE0039", "Expected expression after ':' in conditional expression", peek().span);
+            return nullptr;
+        }
+        auto conditional = std::make_unique<Expression>();
+        conditional->kind = ExprKind::Conditional;
+        conditional->text = "?:";
+        conditional->span = joined_span(left->span, when_false->span);
+        conditional->children.push_back(std::move(left));
+        conditional->children.push_back(std::move(when_true));
+        conditional->children.push_back(std::move(when_false));
+        left = std::move(conditional);
+    }
     return left;
 }
 

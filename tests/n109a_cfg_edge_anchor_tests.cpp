@@ -92,6 +92,10 @@ bool is_branch_anchor_edge(FlowEdgeKind kind) {
     case FlowEdgeKind::ExpressionShortCircuit:
     case FlowEdgeKind::ExpressionRhsMerge:
     case FlowEdgeKind::ExpressionShortMerge:
+    case FlowEdgeKind::ConditionalEvaluateTrue:
+    case FlowEdgeKind::ConditionalEvaluateFalse:
+    case FlowEdgeKind::ConditionalTrueMerge:
+    case FlowEdgeKind::ConditionalFalseMerge:
         return false;
     }
     return false;

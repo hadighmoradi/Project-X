@@ -84,6 +84,17 @@ std::string infer_static_expression_type(const Expression& expression) {
             return "int";
         }
     }
+    if (expression.kind == ExprKind::Conditional && expression.children.size() == 3U &&
+        expression.children[0] && expression.children[1] && expression.children[2]) {
+        const std::string condition = canonical_type(infer_static_expression_type(*expression.children[0]));
+        const std::string when_true = canonical_type(infer_static_expression_type(*expression.children[1]));
+        const std::string when_false = canonical_type(infer_static_expression_type(*expression.children[2]));
+        if (condition != "bool" || !is_numeric_type(when_true) || !is_numeric_type(when_false))
+            return "<unknown>";
+        if (when_true == "double" || when_false == "double") return "double";
+        if (when_true == "float" || when_false == "float") return "float";
+        return "int";
+    }
     if (expression.kind == ExprKind::List && !expression.children.empty() && expression.children[0]) {
         const std::string element = infer_static_expression_type(*expression.children[0]);
         return "List[" + element + "]";

@@ -9,7 +9,7 @@ set(CMAKE_CXX_STANDARD_REQUIRED ON)
 set(CMAKE_CXX_EXTENSIONS OFF)
 
 # Update this cumulative count whenever a milestone adds regression cases.
-set(XFRONTEND_TEST_INVENTORY_TOTAL 175987)
+set(XFRONTEND_TEST_INVENTORY_TOTAL 175996)
 
 add_library(xfrontend
     src/source_manager.cpp
@@ -55,7 +55,7 @@ else()
     target_compile_options(xfrontend PRIVATE -Wall -Wextra -Wpedantic -Werror)
 endif()
 
-add_executable(xfrontend_tests tests/test_main.cpp tests/lexer_tests.cpp tests/parser_tests.cpp tests/source_manager_tests.cpp tests/semantic_tests.cpp tests/module_tests.cpp tests/control_flow_tests.cpp tests/reachability_tests.cpp tests/lifetime_tests.cpp tests/ownership_matrix_tests.cpp tests/ownership_semantics_tests.cpp tests/ownership_flow_tests.cpp tests/ownership_deep_matrix_tests.cpp tests/ownership_acceptance_matrix_tests.cpp tests/ownership_lowering_tests.cpp tests/drop_contract_tests.cpp tests/drop_abi_tests.cpp tests/target_abi_tests.cpp tests/native_symbol_tests.cpp tests/object_file_tests.cpp tests/binary_object_tests.cpp tests/linker_tests.cpp tests/executable_image_tests.cpp tests/elf64_shared_object_tests.cpp tests/elf64_dynamic_import_tests.cpp tests/elf64_plt_tests.cpp tests/pe64_image_tests.cpp tests/archive_linker_adapter_tests.cpp tests/coff_import_library_tests.cpp tests/pe64_exports_tests.cpp tests/pe64_dll_tests.cpp tests/pe64_dll_relocation_tests.cpp tests/pe64_dll_import_tests.cpp tests/pe64_dll_tls_tests.cpp tests/pe64_dll_unwind_tests.cpp tests/pe64_n39_n43_tests.cpp tests/pe64_n44_tests.cpp tests/pe64_n45_tests.cpp tests/linker_dce_tests.cpp tests/native_object_emitter_tests.cpp tests/x64_codegen_tests.cpp tests/n49_n53_native_backend_tests.cpp tests/n54_register_codegen_tests.cpp tests/n55_n59_backend_optimization_tests.cpp tests/n60_n65_register_allocation_tests.cpp tests/n66_n71_register_analysis_tests.cpp tests/n72_n77_register_codegen_tests.cpp tests/n78_n83_cfg_phi_unwind_tests.cpp tests/n84_n89_multiblock_codegen_tests.cpp tests/n90_n95_machine_home_codegen_tests.cpp tests/n96_n101_persistent_register_codegen_tests.cpp tests/n102_n107_allocator_hardening_tests.cpp)
+add_executable(xfrontend_tests tests/test_main.cpp tests/lexer_tests.cpp tests/parser_tests.cpp tests/source_manager_tests.cpp tests/semantic_tests.cpp tests/module_tests.cpp tests/control_flow_tests.cpp tests/reachability_tests.cpp tests/lifetime_tests.cpp tests/ownership_matrix_tests.cpp tests/ownership_semantics_tests.cpp tests/ownership_flow_tests.cpp tests/ownership_deep_matrix_tests.cpp tests/ownership_acceptance_matrix_tests.cpp tests/ownership_lowering_tests.cpp tests/drop_contract_tests.cpp tests/drop_abi_tests.cpp tests/target_abi_tests.cpp tests/native_symbol_tests.cpp tests/object_file_tests.cpp tests/binary_object_tests.cpp tests/linker_tests.cpp tests/executable_image_tests.cpp tests/elf64_shared_object_tests.cpp tests/elf64_dynamic_import_tests.cpp tests/elf64_plt_tests.cpp tests/pe64_image_tests.cpp tests/archive_linker_adapter_tests.cpp tests/coff_import_library_tests.cpp tests/pe64_exports_tests.cpp tests/pe64_dll_tests.cpp tests/pe64_dll_relocation_tests.cpp tests/pe64_dll_import_tests.cpp tests/pe64_dll_tls_tests.cpp tests/pe64_dll_unwind_tests.cpp tests/pe64_n39_n43_tests.cpp tests/pe64_n44_tests.cpp tests/pe64_n45_tests.cpp tests/linker_dce_tests.cpp tests/native_object_emitter_tests.cpp tests/x64_codegen_tests.cpp tests/n49_n53_native_backend_tests.cpp tests/n54_register_codegen_tests.cpp tests/n55_n59_backend_optimization_tests.cpp tests/n60_n65_register_allocation_tests.cpp tests/n66_n71_register_analysis_tests.cpp tests/n72_n77_register_codegen_tests.cpp tests/n78_n83_cfg_phi_unwind_tests.cpp tests/n84_n89_multiblock_codegen_tests.cpp tests/n90_n95_machine_home_codegen_tests.cpp tests/n96_n101_persistent_register_codegen_tests.cpp tests/n102_n107_allocator_hardening_tests.cpp tests/n115_typed_conditional_expression_tests.cpp)
 target_link_libraries(xfrontend_tests PRIVATE xfrontend)
 target_compile_definitions(xfrontend_tests PRIVATE XFRONTEND_TEST_INVENTORY_TOTAL=${XFRONTEND_TEST_INVENTORY_TOTAL})
 
@@ -107,6 +107,7 @@ add_xfrontend_suite_target(xfrontend_tests_n111 XFRONTEND_SUITE_N111 tests/n111_
 add_xfrontend_suite_target(xfrontend_tests_n112 XFRONTEND_SUITE_N112 tests/n112_flow_segment_plan_tests.cpp)
 add_xfrontend_suite_target(xfrontend_tests_n113 XFRONTEND_SUITE_N113 tests/n113_flow_spill_reload_resolution_tests.cpp)
 add_xfrontend_suite_target(xfrontend_tests_n114_b13b XFRONTEND_SUITE_N114_B13B tests/n114_b13b_expression_branch_anchor_tests.cpp)
+add_xfrontend_suite_target(xfrontend_tests_n115 XFRONTEND_SUITE_N115 tests/n115_typed_conditional_expression_tests.cpp)
 
 add_executable(emit_n84_n89_native_exe tools/emit_n84_n89_native_exe.cpp)
 target_link_libraries(emit_n84_n89_native_exe PRIVATE xfrontend)
