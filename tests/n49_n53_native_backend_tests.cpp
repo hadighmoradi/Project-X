@@ -278,7 +278,7 @@ void test_n51_mixed_fp_abi(std::size_t index) {
         "public function Main() returns int { double value = Mix(1, 2.5); if (value >= 3.5) { return 42; } else { return " +
         std::to_string(1U + (index % 2U)) + "; } }");
     const auto compiled = compile_x64_coff_object(unit,
-        X64CodegenOptions{"n51-mixed-fp-" + std::to_string(index), make_coff_x86_64_object_target(), false, {}});
+        X64CodegenOptions{"n51-mixed-fp-" + std::to_string(index), make_coff_x86_64_object_target(), {}});
     require(compiled.succeeded(), "mixed integer/float Win64 ABI lowering failed");
     require(std::count_if(compiled.native_object.object_file.relocations.begin(), compiled.native_object.object_file.relocations.end(), [](const ObjectRelocation& relocation) { return relocation.kind == ObjectRelocationKind::CoffRelative32; }) == 1,
             "mixed FP helper call relocation is missing");

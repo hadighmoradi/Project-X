@@ -133,6 +133,34 @@ void validate_occupancy_fixture(const CompiledFixture& fixture) {
         : "B13-B Expression occupancy validator failed: " + validation.diagnostics.front());
 }
 
+std::vector<X64PersistentFlowXmmEdgeCapture> persistent_xmm_for_function(
+    const std::vector<X64PersistentFlowXmmEdgeCapture>& captures, std::size_t function_index = 0U) {
+    std::vector<X64PersistentFlowXmmEdgeCapture> selected;
+    for (const auto& capture : captures) if (capture.function_index == function_index) selected.push_back(capture);
+    return selected;
+}
+
+void validate_persistent_xmm_fixture(const CompiledFixture& fixture) {
+    const auto& graph = first_graph(fixture);
+    const auto anchors = anchors_for_function(fixture.codegen.flow_expression_branch_anchors, 0U);
+    const auto captures = persistent_xmm_for_function(fixture.codegen.persistent_flow_xmm_edge_captures, 0U);
+    const auto validation = validate_x64_persistent_flow_xmm_edge_captures(
+        graph.expression_controls, graph.edges, anchors, captures, 0U);
+    require(validation.succeeded, validation.diagnostics.empty()
+        ? "B13-B persistent Flow-XMM validator failed without a diagnostic"
+        : "B13-B persistent Flow-XMM validator failed: " + validation.diagnostics.front());
+}
+
+const X64PersistentFlowXmmEdgeCapture& find_persistent_xmm(
+    const std::vector<X64PersistentFlowXmmEdgeCapture>& captures,
+    FlowExpressionId expression_id, FlowEdgeKind kind) {
+    const auto found = std::find_if(captures.begin(), captures.end(), [&](const auto& capture) {
+        return capture.expression_id == expression_id && capture.edge_kind == kind;
+    });
+    require(found != captures.end(), "B13-B expected persistent Flow-XMM edge capture was not found");
+    return *found;
+}
+
 const X64ExpressionBranchAnchor& find_anchor(
     const std::vector<X64ExpressionBranchAnchor>& anchors,
     FlowExpressionId expression_id, FlowEdgeKind kind) {
@@ -150,6 +178,8 @@ void test_c01_and_branch_has_exact_four_machine_anchors() {
     require(graph.expression_controls.size() == 1U, "C01 expected exactly one logical expression control");
     const auto anchors = anchors_for_function(fixture.codegen.flow_expression_branch_anchors);
     require(anchors.size() == 4U, "C01 expected exactly four expression branch anchors");
+    require(fixture.codegen.persistent_flow_xmm_edge_captures.empty(),
+        "C01 unexpectedly enabled the opt-in persistent Flow-XMM evidence channel");
     validate_fixture(fixture);
     const auto id = graph.expression_controls.front().id;
     const auto& evaluate = find_anchor(anchors, id, FlowEdgeKind::ExpressionEvaluateRhs);
@@ -485,6 +515,7 @@ void test_c14_prefix_then_real_g2_rebases_nonempty_gp_occupancy() {
               "private function FloatHelper(double p, double q) returns double { return p + q; }";
     X64CodegenOptions options{"n114_b13b_c14_prefix_g2_occupancy", make_coff_x86_64_object_target()};
     options.insert_n113_emitter_spill_reload_actions = true;
+    options.capture_n114_persistent_flow_xmm_expression_edges = true;
     const auto fixture = compile_fixture(source, options);
     require(fixture.codegen.stats.win64_stack_probe_functions == 1U,
         "C14 did not trigger the real Win64 Stack Probe Prefix");
@@ -492,6 +523,7 @@ void test_c14_prefix_then_real_g2_rebases_nonempty_gp_occupancy() {
             fixture.codegen.stats.native_n113_emitter_transfer_bytes_inserted > 0U,
         "C14 did not trigger real G2 machine transfer insertion");
     const auto& graph = first_graph(fixture);
+    const auto anchors = anchors_for_function(fixture.codegen.flow_expression_branch_anchors, 0U);
     const auto captures = occupancy_for_function(fixture.codegen.flow_expression_edge_occupancy_captures, 0U);
     require(graph.expression_controls.size() == 1U && captures.size() == 4U,
         "C14 Main does not have one complete four-Edge occupancy group");
@@ -502,10 +534,102 @@ void test_c14_prefix_then_real_g2_rebases_nonempty_gp_occupancy() {
                 capture.code_offset >= capture.original_code_offset,
             "C14 capture was not completely/compositionally rebased into final function bounds");
         require(capture.xmm_depth == 0U && capture.xmm_stack_order.empty(),
-            "C14 changed the known captured-empty XMM state");
+            "C14 changed the known captured-empty Expression-temporary XMM state");
         if (capture.gp_depth > 0U) has_nonempty_gp = true;
     }
     require(has_nonempty_gp, "C14 failed to observe a live GP temporary across the logical expression");
+
+    const auto persistent = persistent_xmm_for_function(
+        fixture.codegen.persistent_flow_xmm_edge_captures, 0U);
+    require(persistent.size() == 4U && persistent.size() == captures.size(),
+        "C14 expected four separate persistent Flow-XMM records alongside the four legacy captures");
+    for (const auto& persistent_capture : persistent) {
+        const auto expression_capture = std::find_if(captures.begin(), captures.end(),
+            [&](const X64ExpressionEdgeOccupancyCapture& candidate) {
+                return candidate.edge_id == persistent_capture.edge_id;
+            });
+        require(expression_capture != captures.end() &&
+                expression_capture->original_code_offset == persistent_capture.original_code_offset &&
+                expression_capture->code_offset == persistent_capture.code_offset &&
+                expression_capture->capture_site == persistent_capture.capture_site,
+            "C14 persistent Flow-XMM evidence did not preserve the exact legacy capture seam");
+    }
+    validate_persistent_xmm_fixture(fixture);
+    const FlowExpressionId expression_id = graph.expression_controls.front().id;
+    const auto& evaluate = find_persistent_xmm(persistent, expression_id, FlowEdgeKind::ExpressionEvaluateRhs);
+    const auto& short_edge = find_persistent_xmm(persistent, expression_id, FlowEdgeKind::ExpressionShortCircuit);
+    const auto& rhs_merge = find_persistent_xmm(persistent, expression_id, FlowEdgeKind::ExpressionRhsMerge);
+    const auto& short_merge = find_persistent_xmm(persistent, expression_id, FlowEdgeKind::ExpressionShortMerge);
+    const auto find_total = [](const X64PersistentFlowXmmEdgeCapture& capture) {
+        return std::find_if(capture.live_values.begin(), capture.live_values.end(), [](const auto& value) {
+            return value.binding_name == "total";
+        });
+    };
+    const auto total_at_split = find_total(evaluate);
+    require(total_at_split != evaluate.live_values.end() &&
+            total_at_split->type_name == "double" &&
+            total_at_split->register_class == NativeRegisterClass::FloatingPoint &&
+            total_at_split->active_location_is_register &&
+            total_at_split->physical_register_index >= 6U &&
+            total_at_split->physical_register_index <= 15U,
+        "C14 total was not proven live in a persistent Win64 nonvolatile XMM register at the split");
+    const std::uint32_t total_value_id = total_at_split->native_value_id;
+    const std::uint8_t total_xmm = total_at_split->physical_register_index;
+    require(evaluate.analysis_feasible && evaluate.machine_emission_required,
+        "C14 RHS-evaluate split edge is not analysis-feasible and machine-emitted");
+    for (const auto* capture : {&short_edge, &rhs_merge, &short_merge}) {
+        const auto value = find_total(*capture);
+        require(value != capture->live_values.end() && value->native_value_id == total_value_id &&
+                value->active_location_is_register && value->physical_register_index == total_xmm,
+            "C14 total's source identity or persistent XMM Machine Location changed across a logical edge");
+        require(std::find(capture->xmm_registers.begin(), capture->xmm_registers.end(), total_xmm) !=
+                capture->xmm_registers.end(),
+            "C14 persistent Flow-XMM set omitted the live total register");
+        require(capture->analysis_feasible && capture->machine_emission_required,
+            "C14 expected all four logical edges to be feasible and machine-emitted");
+    }
+    require(evaluate.live_value_ids == short_edge.live_value_ids &&
+            evaluate.xmm_registers == short_edge.xmm_registers,
+        "C14 split siblings do not share the same pre-branch persistent Flow-live snapshot");
+    require(rhs_merge.live_value_ids == short_merge.live_value_ids &&
+            rhs_merge.predecessor_live_out_value_ids == rhs_merge.live_value_ids &&
+            short_merge.predecessor_live_out_value_ids == short_merge.live_value_ids &&
+            rhs_merge.xmm_registers == short_merge.xmm_registers,
+        "C14 merge predecessors do not share the common target live-in and predecessor live-out snapshot");
+
+    auto corrupted = persistent;
+    corrupted.front().xmm_registers.clear();
+    require(!validate_x64_persistent_flow_xmm_edge_captures(
+        graph.expression_controls, graph.edges, anchors, corrupted, 0U).succeeded,
+        "C14 persistent Flow-XMM validator accepted a corrupted physical-register payload");
+
+    auto mismatched_type = persistent;
+    for (auto& capture : mismatched_type) {
+        const auto value = std::find_if(capture.live_values.begin(), capture.live_values.end(),
+            [](const X64PersistentFlowXmmLiveValue& candidate) {
+                return candidate.binding_name == "total";
+            });
+        require(value != capture.live_values.end(),
+            "C14 could not find total while preparing the source type/register-class corruption");
+        value->type_name = "int";
+    }
+    require(!validate_x64_persistent_flow_xmm_edge_captures(
+        graph.expression_controls, graph.edges, anchors, mismatched_type, 0U).succeeded,
+        "C14 persistent Flow-XMM validator accepted a FloatingPoint binding mislabeled as int");
+
+    auto invalid_register_class = persistent;
+    for (auto& capture : invalid_register_class) {
+        const auto value = std::find_if(capture.live_values.begin(), capture.live_values.end(),
+            [](const X64PersistentFlowXmmLiveValue& candidate) {
+                return candidate.binding_name == "total";
+            });
+        require(value != capture.live_values.end(),
+            "C14 could not find total while preparing the invalid register-class corruption");
+        value->register_class = static_cast<NativeRegisterClass>(0xffU);
+    }
+    require(!validate_x64_persistent_flow_xmm_edge_captures(
+        graph.expression_controls, graph.edges, anchors, invalid_register_class, 0U).succeeded,
+        "C14 persistent Flow-XMM validator accepted an invalid NativeRegisterClass enum value");
 }
 
 void test_c15_occupancy_validator_fails_closed_on_missing_duplicate_and_payload_corruption() {

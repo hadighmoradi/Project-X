@@ -113,7 +113,7 @@ NativeProgramBuildResult compile_x64_coff_program(
     for (const auto& input : modules) {
         X64CodegenOptions module_options = options;
         module_options.object_id = input.unit->module_name + "-native-object";
-        module_options.skip_semantic_validation = true;
+        module_options.skip_semantic_validation_ = true;
         module_options.imported_functions.clear();
         for (const auto& import : input.unit->imports) {
             for (const auto& exported : exports) {
