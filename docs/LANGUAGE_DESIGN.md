@@ -109,11 +109,11 @@ This is a real but limited part of the larger plan. It is not yet the complete X
 
 The public compiler is an experimental C++17 frontend with a custom x64 backend. The integrated Windows x64 path parses source into a `CompilationUnit`, emits AMD64 COFF object modules, and provides a deterministic link plan for the platform linker.
 
-Recent compiler work improves the representation of short-circuit logical expressions. The control-flow model now records the paths associated with `&&` and `||`, while keeping analysis reachability distinct from the paths required for native-code generation. The backend also tracks the native branch locations associated with those expression paths.
+Recent compiler work extends beyond short-circuit logical expressions. N114 made the paths for `&&` and `||` explicit in the control-flow model. N115 adds the typed conditional expression `condition ? when_true : when_false`: its condition must be boolean, both result arms must be numeric scalar values, and the result follows the existing numeric promotion rules. The control-flow model represents the arms as separate paths, the x64 backend lowers the expression through native branches, and lifetime analysis combines the states produced by the alternative arms.
 
 The larger language and toolchain are still being developed. The runtime, standard library, complete language specification, IDE, visual form designer, Linux source-to-ELF path, x86-32 backend, and macOS output are not complete.
 
-See [current project status](STATUS.md), [architecture](ARCHITECTURE.md), and the [N114 expression control-flow milestone](milestones/N114_EXPRESSION_CONTROL_FLOW_2026-11-27.md).
+See [current project status](STATUS.md), [architecture](ARCHITECTURE.md), the [N114 expression control-flow milestone](milestones/N114_EXPRESSION_CONTROL_FLOW_2026-11-27.md), and the [N115 typed conditional expression milestone](milestones/N115_TYPED_CONDITIONAL_EXPRESSION.md).
 
 ## Help shape the language
 
