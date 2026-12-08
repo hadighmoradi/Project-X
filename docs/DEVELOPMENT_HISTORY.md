@@ -13,6 +13,7 @@ This page records the major stages in the development of Project X. It focuses o
 | Native x64 code generation | Developed the custom AMD64 code-generation path and its connection to the Windows object/link pipeline. |
 | Register allocation and control flow | Expanded register analysis, stack-frame planning, control-flow graphs, and multi-block code generation. |
 | Recent expression control flow | Added explicit control-flow representation for short-circuit logical expressions, stable expression-edge identities, and native branch-location tracking. |
+| Typed conditional expressions | Added boolean-conditioned numeric alternatives, numeric result promotion, separate expression paths, native branch lowering, and lifetime-state merging. |
 
 ## Current direction
 
