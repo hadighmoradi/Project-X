@@ -4,6 +4,7 @@
 #pragma once
 
 #include "xfrontend/binary_object.hpp"
+#include "xfrontend/control_flow.hpp"
 #include "xfrontend/native_object_emitter.hpp"
 #include "xfrontend/native_register_analysis.hpp"
 
@@ -14,6 +15,10 @@
 #include <vector>
 
 namespace xfrontend {
+
+struct NativeProgramModuleInput;
+struct NativeProgramBuildResult;
+struct X64CodegenResult;
 
 struct X64ExternalFunctionSignature {
     std::string module_name;
@@ -27,8 +32,6 @@ struct X64ExternalFunctionSignature {
 struct X64CodegenOptions {
     std::string object_id = "x64-native-object";
     ObjectFileDescriptor target = make_coff_x86_64_object_target();
-    // Set only after a whole-program semantic pass has validated every module.
-    bool skip_semantic_validation = false;
     std::vector<X64ExternalFunctionSignature> imported_functions;
     // N113 experiment: validate the N112 spill/reload plan against emitted
     // Flow anchors without inserting or changing machine-code bytes.
@@ -71,6 +74,10 @@ struct X64CodegenOptions {
     // scratch proof and G10 operation-operand crosswalk. Read-only; no edge
     // bundle is inserted, even when an edge passes this evidence gate.
     bool audit_n113_flow_edge_bundle_eligibility = false;
+    // N114: opt-in, separate audit channel for persistent source bindings
+    // that are Flow-live on logical Expression CFG edges. This never changes
+    // the legacy Expression-temporary occupancy capture. Disabled by default.
+    bool capture_n114_persistent_flow_xmm_expression_edges = false;
     // N113-G21: inventory active Emitter frame spill/home slots and the
     // hypothetical N112 Flow frame slots. Reconcile Flow spill-slot use with
     // exact G4 live-through endpoints. This is diagnostic only: it does not
@@ -79,10 +86,20 @@ struct X64CodegenOptions {
 
     X64CodegenOptions() = default;
     X64CodegenOptions(std::string id, ObjectFileDescriptor descriptor,
-                      bool skip_validation = false,
                       std::vector<X64ExternalFunctionSignature> imports = {})
         : object_id(std::move(id)), target(std::move(descriptor)),
-          skip_semantic_validation(skip_validation), imported_functions(std::move(imports)) {}
+          imported_functions(std::move(imports)) {}
+
+private:
+    // Only the whole-program pipeline may bypass per-module validation, and
+    // only after analyze_program() has validated the complete module graph.
+    bool skip_semantic_validation_ = false;
+
+    friend X64CodegenResult compile_x64_coff_object(const CompilationUnit& unit,
+                                                     X64CodegenOptions options);
+    friend NativeProgramBuildResult compile_x64_coff_program(
+        const std::vector<NativeProgramModuleInput>& modules,
+        X64CodegenOptions options);
 };
 
 // N113-G16: records whether an audited operand consumes the N112 location
@@ -656,6 +673,58 @@ struct X64ExpressionEdgeOccupancyOffsetRebaseResult {
     std::string diagnostic;
 };
 
+// Persistent source-binding state is a separate evidence domain from the
+// active Expression-temporary register stacks above. HomeSlot is the canonical
+// memory fallback; a physical register is reported only when it is the active
+// Machine Location selected by the persistent allocator.
+enum class X64PersistentFlowXmmSnapshotSource : std::uint8_t {
+    SourceBlockLiveOut,
+    TargetBlockLiveIn,
+    UnreachableEmissionEdge
+};
+
+struct X64PersistentFlowXmmLiveValue {
+    std::uint32_t native_value_id = 0U;
+    FlowVariableId flow_variable_id = InvalidFlowVariableId;
+    std::string binding_name;
+    std::string type_name;
+    NativeRegisterClass register_class = NativeRegisterClass::GeneralPurpose;
+    bool active_location_is_register = false;
+    std::uint8_t physical_register_index = 0xffU;
+    // Exact active spill/home slot when the value is memory-resident; distinct
+    // from the physical-register sentinel and cross-checked against its canonical home.
+    std::uint32_t active_home_slot_index = 0xffffffffU;
+    std::uint32_t canonical_home_slot_index = 0xffffffffU;
+    bool is_parameter = false;
+};
+
+struct X64PersistentFlowXmmEdgeCapture {
+    std::size_t function_index = InvalidNativeFunctionIndex;
+    FlowExpressionId expression_id = InvalidFlowExpressionId;
+    FlowEdgeId edge_id = InvalidFlowEdgeId;
+    FlowBlockId from_block_id = InvalidFlowBlockId;
+    FlowBlockId to_block_id = InvalidFlowBlockId;
+    FlowEdgeKind edge_kind = FlowEdgeKind::Sequential;
+    X64ExpressionEdgeCaptureSite capture_site = X64ExpressionEdgeCaptureSite::AfterConditionalJccBeforeRhs;
+    X64PersistentFlowXmmSnapshotSource snapshot_source =
+        X64PersistentFlowXmmSnapshotSource::UnreachableEmissionEdge;
+    bool analysis_feasible = false;
+    bool machine_emission_required = false;
+    std::uint32_t original_code_offset = 0U;
+    std::uint32_t code_offset = 0U;
+    // All source bindings live at the selected CFG boundary, in native-value-ID order.
+    std::vector<std::uint32_t> live_value_ids;
+    // For feasible merge edges, preserve predecessor live-out IDs as an
+    // independent cross-check against the common target live-in snapshot.
+    std::vector<std::uint32_t> predecessor_live_out_value_ids;
+    std::vector<X64PersistentFlowXmmLiveValue> live_values;
+    // Canonical unique physical XMM IDs for live FloatingPoint bindings whose
+    // active Machine Location is a real register (not a HomeSlot).
+    std::vector<std::uint8_t> xmm_registers;
+    std::uint32_t xmm_register_count = 0U;
+    bool capture_complete = false;
+};
+
 // Maps a pre-insertion boundary with BEFORE affinity. Adjustments must be
 // strictly increasing, nonzero, within source_code_size, and compose exactly
 // to final_code_size. Equality does not move the captured boundary.
@@ -679,6 +748,9 @@ struct X64CodegenResult {
     // Independent per-Expression-FlowEdge occupancy snapshots from the three
     // actual emission seams; offsets are final function-local BEFORE boundaries.
     std::vector<X64ExpressionEdgeOccupancyCapture> flow_expression_edge_occupancy_captures;
+    // Separate source-binding/CFG-liveness evidence. These records never change
+    // xmm_stack_order or xmm_depth in the Expression-temporary capture above.
+    std::vector<X64PersistentFlowXmmEdgeCapture> persistent_flow_xmm_edge_captures;
 
     bool succeeded() const noexcept { return diagnostics.empty() && !object_bytes.empty(); }
 };
@@ -706,6 +778,18 @@ X64ExpressionEdgeOccupancyValidationResult validate_x64_expression_edge_occupanc
     const std::vector<FlowEdge>& edges,
     const std::vector<X64ExpressionBranchAnchor>& branch_anchors,
     const std::vector<X64ExpressionEdgeOccupancyCapture>& captures,
+    std::size_t function_index);
+
+struct X64PersistentFlowXmmValidationResult {
+    bool succeeded = false;
+    std::vector<std::string> diagnostics;
+};
+
+X64PersistentFlowXmmValidationResult validate_x64_persistent_flow_xmm_edge_captures(
+    const std::vector<FlowExpressionControl>& expression_controls,
+    const std::vector<FlowEdge>& edges,
+    const std::vector<X64ExpressionBranchAnchor>& branch_anchors,
+    const std::vector<X64PersistentFlowXmmEdgeCapture>& captures,
     std::size_t function_index);
 
 // Win64 AMD64 backend for the supported scalar subset. It lowers integer,
