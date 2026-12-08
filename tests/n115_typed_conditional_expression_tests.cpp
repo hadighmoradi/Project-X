@@ -366,7 +366,91 @@ void test_n115c08_conditional_branch_anchor_validator_fails_closed() {
         "N115C08 validator accepted a corrupted conditional rel32 target");
 }
 
+std::unique_ptr<Expression> n115c09_identifier(const std::string& name, const SourceSpan& span) {
+    auto expression = std::make_unique<Expression>();
+    expression->kind = ExprKind::Identifier;
+    expression->text = name;
+    expression->span = span;
+    return expression;
+}
+
+std::unique_ptr<Expression> n115c09_synthetic_reset_call(const SourceSpan& span) {
+    auto receiver = n115c09_identifier("owner", span);
+    auto member = std::make_unique<Expression>();
+    member->kind = ExprKind::Member;
+    member->text = "Reset";
+    member->span = span;
+    member->children.push_back(std::move(receiver));
+
+    auto call = std::make_unique<Expression>();
+    call->kind = ExprKind::Call;
+    call->span = span;
+    call->children.push_back(std::move(member));
+    return call;
+}
+
+std::unique_ptr<Expression> n115c09_synthetic_alias_read_call(const SourceSpan& span) {
+    auto call = std::make_unique<Expression>();
+    call->kind = ExprKind::Call;
+    call->span = span;
+    call->children.push_back(n115c09_identifier("PrintLine", span));
+    call->children.push_back(n115c09_identifier("alias", span));
+    return call;
+}
+
+void test_n115c09_conditional_lifetime_side_state_merge() {
+    auto unit = parse_unit(
+        "module N115C09SideState; public function Main(bool choose) { "
+        "Unique[Device] owner = Unique[Device].Create(); "
+        "alias = owner.Get(); choose ? 1 : 2; PrintLine alias; }");
+    require(unit.functions.size() == 1U && unit.functions[0].body,
+        "N115C09 side-state fixture did not parse into one host function");
+
+    Statement& body = *unit.functions[0].body;
+    Statement* conditional_statement = nullptr;
+    Statement* post_conditional_read = nullptr;
+    for (std::size_t i = 0; i < body.statements.size(); ++i) {
+        Statement* statement = body.statements[i].get();
+        if (statement == nullptr || statement->kind != StatementKind::Expression ||
+            statement->expressions.empty() || !statement->expressions[0]) continue;
+        Expression& expression = *statement->expressions[0];
+        if (expression.kind == ExprKind::Conditional) {
+            conditional_statement = statement;
+            if (i + 1U < body.statements.size()) post_conditional_read = body.statements[i + 1U].get();
+            break;
+        }
+    }
+    require(conditional_statement != nullptr && post_conditional_read != nullptr &&
+            post_conditional_read->kind == StatementKind::Expression &&
+            !post_conditional_read->expressions.empty() && post_conditional_read->expressions[0],
+        "N115C09 side-state fixture is missing the Conditional or following alias read");
+
+    Expression& conditional = *conditional_statement->expressions[0];
+    require(conditional.children.size() == 3U && conditional.children[1] && conditional.children[2],
+        "N115C09 side-state fixture has a malformed three-child Conditional AST");
+    const Expression& post_read_call = *post_conditional_read->expressions[0];
+    require(post_read_call.kind == ExprKind::Call && post_read_call.children.size() >= 2U &&
+            post_read_call.children[1],
+        "N115C09 side-state fixture does not contain a PrintLine alias call");
+    const SourceSpan post_read_span = post_read_call.children[1]->span;
+    conditional.children[1] = n115c09_synthetic_reset_call(conditional.children[1]->span);
+    conditional.children[2] = n115c09_synthetic_alias_read_call(conditional.children[2]->span);
+
+    // Deliberately run only the public Lifetime pass. This synthetic AST is not
+    // a semantically valid X program and must never enter Semantic/CFG/Codegen.
+    const auto lifetime = analyze_lifetimes(unit);
+    std::vector<const Diagnostic*> stale_alias_diagnostics;
+    for (const auto& diagnostic : lifetime.diagnostics) {
+        if (diagnostic.code == "XLIFE0005") stale_alias_diagnostics.push_back(&diagnostic);
+    }
+    require(stale_alias_diagnostics.size() == 1U,
+        "N115C09 Conditional side-state merge must emit exactly one XLIFE0005");
+    require(stale_alias_diagnostics.front()->span.start.byte_offset == post_read_span.start.byte_offset,
+        "N115C09 XLIFE0005 must point to the alias read after the Conditional, not the false arm");
+}
+
 void test_n115c09_lifetime_module_inference_and_legacy_channel_isolation() {
+    test_n115c09_conditional_lifetime_side_state_merge();
     const std::string source =
         "module N115C09; public function Main(bool take_left, bool take_right, double seed) returns double { "
         "return seed + ((take_left && take_right) ? 2.0 : 3.0); }";
