@@ -56,6 +56,7 @@ void run_n78_n83_cfg_phi_unwind_tests(int& passed, int& failed);
 void run_n84_n89_multiblock_codegen_tests(int& passed, int& failed);
 void run_n90_n95_machine_home_codegen_tests(int& passed, int& failed);
 void run_n96_n101_persistent_register_codegen_tests(int& passed, int& failed);
+void run_n115_typed_conditional_expression_tests(int& passed, int& failed);
 
 int main() {
     int passed = 0;
@@ -111,6 +112,7 @@ int main() {
     run_n84_n89_multiblock_codegen_tests(passed, failed);
     run_n90_n95_machine_home_codegen_tests(passed, failed);
     run_n96_n101_persistent_register_codegen_tests(passed, failed);
+    run_n115_typed_conditional_expression_tests(passed, failed);
 
     const std::string report_dir = xfrontend_test_report::env_or(
         "X_TEST_REPORT_DIR", "build\\reports");

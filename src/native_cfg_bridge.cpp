@@ -108,19 +108,25 @@ NativeRegisterFlowLoweringResult lower_control_flow_to_native_register_ir(
             }
         }
         std::set<FlowExpressionId> expression_ids;
+        std::map<FlowExpressionId, const FlowExpressionControl*> expressions_by_id;
         for (const auto& expression : graph.expression_controls) {
+            const bool logical = expression.kind == ExprKind::Binary &&
+                (expression.operator_text == "&&" || expression.operator_text == "||");
+            const bool conditional = expression.kind == ExprKind::Conditional &&
+                expression.operator_text == "?:";
+            const std::size_t expected_children = conditional ? 3U : 2U;
             if (expression.id == InvalidFlowExpressionId ||
                 !expression_ids.insert(expression.id).second || expression.ast_expression == nullptr ||
-                expression.kind != ExprKind::Binary ||
-                (expression.operator_text != "&&" && expression.operator_text != "||") ||
-                expression.ast_expression->kind != expression.kind ||
+                (!logical && !conditional) || expression.ast_expression->kind != expression.kind ||
                 expression.ast_expression->text != expression.operator_text ||
-                expression.ast_expression->children.size() != 2U ||
-                !expression.ast_expression->children[0] || !expression.ast_expression->children[1] ||
+                expression.ast_expression->children.size() != expected_children ||
+                std::any_of(expression.ast_expression->children.begin(), expression.ast_expression->children.end(),
+                    [](const std::unique_ptr<Expression>& child) { return !child; }) ||
                 expression.ast_expression->span.start.byte_offset != expression.span.start.byte_offset ||
-                expression.ast_expression->span.end.byte_offset != expression.span.end.byte_offset) {
+                expression.ast_expression->span.end.byte_offset != expression.span.end.byte_offset ||
+                !expressions_by_id.emplace(expression.id, &expression).second) {
                 add_register_diagnostic(result.diagnostics, "N109AE0008",
-                    "frontend CFG has an invalid, duplicate, or unsupported logical-expression identity");
+                    "frontend CFG has an invalid, duplicate, or unsupported expression identity/AST binding");
                 return result;
             }
         }
@@ -155,7 +161,11 @@ NativeRegisterFlowLoweringResult lower_control_flow_to_native_register_ir(
                 edge.kind == FlowEdgeKind::ExpressionEvaluateRhs ||
                 edge.kind == FlowEdgeKind::ExpressionShortCircuit ||
                 edge.kind == FlowEdgeKind::ExpressionRhsMerge ||
-                edge.kind == FlowEdgeKind::ExpressionShortMerge;
+                edge.kind == FlowEdgeKind::ExpressionShortMerge ||
+                edge.kind == FlowEdgeKind::ConditionalEvaluateTrue ||
+                edge.kind == FlowEdgeKind::ConditionalEvaluateFalse ||
+                edge.kind == FlowEdgeKind::ConditionalTrueMerge ||
+                edge.kind == FlowEdgeKind::ConditionalFalseMerge;
             if (edge.domain == FlowEdgeDomain::Statement) {
                 if (edge.expression_id != InvalidFlowExpressionId || is_expression_edge_kind ||
                     !edge.analysis_feasible) {
@@ -164,13 +174,25 @@ NativeRegisterFlowLoweringResult lower_control_flow_to_native_register_ir(
                     return result;
                 }
             } else if (edge.domain == FlowEdgeDomain::Expression) {
+                const auto expression_it = expressions_by_id.find(edge.expression_id);
+                const bool logical_kind = edge.kind == FlowEdgeKind::ExpressionEvaluateRhs ||
+                    edge.kind == FlowEdgeKind::ExpressionShortCircuit ||
+                    edge.kind == FlowEdgeKind::ExpressionRhsMerge ||
+                    edge.kind == FlowEdgeKind::ExpressionShortMerge;
+                const bool conditional_kind = edge.kind == FlowEdgeKind::ConditionalEvaluateTrue ||
+                    edge.kind == FlowEdgeKind::ConditionalEvaluateFalse ||
+                    edge.kind == FlowEdgeKind::ConditionalTrueMerge ||
+                    edge.kind == FlowEdgeKind::ConditionalFalseMerge;
+                const bool kind_matches_control = expression_it != expressions_by_id.end() &&
+                    ((expression_it->second->kind == ExprKind::Binary && logical_kind) ||
+                     (expression_it->second->kind == ExprKind::Conditional && conditional_kind));
                 if (edge.expression_id == InvalidFlowExpressionId ||
-                    expression_ids.find(edge.expression_id) == expression_ids.end() ||
+                    expression_it == expressions_by_id.end() || !kind_matches_control ||
                     edge.control_statement_id != InvalidFlowControlStatementId ||
                     edge.control_construct_id != InvalidFlowControlConstructId ||
                     !edge.machine_emission_required || !is_expression_edge_kind) {
                     add_register_diagnostic(result.diagnostics, "N109AE0008",
-                        "expression edge is missing its logical-expression identity, kind, or emission obligation");
+                        "expression edge is missing its exact logical/conditional identity, kind, or emission obligation");
                     return result;
                 }
             } else {
@@ -197,6 +219,10 @@ NativeRegisterFlowLoweringResult lower_control_flow_to_native_register_ir(
             const FlowEdge* short_circuit = nullptr;
             const FlowEdge* rhs_merge = nullptr;
             const FlowEdge* short_merge = nullptr;
+            const FlowEdge* conditional_true = nullptr;
+            const FlowEdge* conditional_false = nullptr;
+            const FlowEdge* conditional_true_merge = nullptr;
+            const FlowEdge* conditional_false_merge = nullptr;
         };
         std::map<FlowExpressionId, ExpressionEdgeGroup> expression_edges;
         for (const auto& edge : graph.edges) {
@@ -208,6 +234,10 @@ NativeRegisterFlowLoweringResult lower_control_flow_to_native_register_ir(
             case FlowEdgeKind::ExpressionShortCircuit: slot = &group.short_circuit; break;
             case FlowEdgeKind::ExpressionRhsMerge: slot = &group.rhs_merge; break;
             case FlowEdgeKind::ExpressionShortMerge: slot = &group.short_merge; break;
+            case FlowEdgeKind::ConditionalEvaluateTrue: slot = &group.conditional_true; break;
+            case FlowEdgeKind::ConditionalEvaluateFalse: slot = &group.conditional_false; break;
+            case FlowEdgeKind::ConditionalTrueMerge: slot = &group.conditional_true_merge; break;
+            case FlowEdgeKind::ConditionalFalseMerge: slot = &group.conditional_false_merge; break;
             default: break;
             }
             if (slot == nullptr || *slot != nullptr) {
@@ -224,16 +254,42 @@ NativeRegisterFlowLoweringResult lower_control_flow_to_native_register_ir(
         }
         for (const auto& item : expression_edges) {
             const auto& group = item.second;
-            if (group.rhs == nullptr || group.short_circuit == nullptr ||
-                group.rhs_merge == nullptr || group.short_merge == nullptr ||
-                group.rhs->from_block_id != group.short_circuit->from_block_id ||
-                group.rhs->to_block_id == group.short_circuit->to_block_id ||
-                group.rhs_merge->to_block_id != group.short_merge->to_block_id ||
-                !group.rhs_merge->analysis_feasible || !group.short_merge->analysis_feasible ||
-                (!group.rhs->analysis_feasible && !group.short_circuit->analysis_feasible)) {
+            const auto control_it = expressions_by_id.find(item.first);
+            if (control_it == expressions_by_id.end()) {
                 add_register_diagnostic(result.diagnostics, "N109AE0009",
-                    "logical-expression edge group does not form one feasible RHS/short-circuit split and merge");
+                    "expression edge group has no exact control identity");
                 return result;
+            }
+            if (control_it->second->kind == ExprKind::Binary) {
+                if (group.rhs == nullptr || group.short_circuit == nullptr ||
+                    group.rhs_merge == nullptr || group.short_merge == nullptr ||
+                    group.conditional_true != nullptr || group.conditional_false != nullptr ||
+                    group.conditional_true_merge != nullptr || group.conditional_false_merge != nullptr ||
+                    group.rhs->from_block_id != group.short_circuit->from_block_id ||
+                    group.rhs->to_block_id == group.short_circuit->to_block_id ||
+                    group.rhs_merge->to_block_id != group.short_merge->to_block_id ||
+                    !group.rhs_merge->analysis_feasible || !group.short_merge->analysis_feasible ||
+                    (!group.rhs->analysis_feasible && !group.short_circuit->analysis_feasible)) {
+                    add_register_diagnostic(result.diagnostics, "N109AE0009",
+                        "logical-expression edge group does not form one complete feasible RHS/short-circuit split and merge");
+                    return result;
+                }
+            } else {
+                if (group.rhs != nullptr || group.short_circuit != nullptr ||
+                    group.rhs_merge != nullptr || group.short_merge != nullptr ||
+                    group.conditional_true == nullptr || group.conditional_false == nullptr ||
+                    group.conditional_true_merge == nullptr || group.conditional_false_merge == nullptr ||
+                    group.conditional_true->from_block_id != group.conditional_false->from_block_id ||
+                    group.conditional_true->to_block_id == group.conditional_false->to_block_id ||
+                    group.conditional_true_merge->to_block_id != group.conditional_false_merge->to_block_id ||
+                    group.conditional_true_merge->from_block_id == group.conditional_false_merge->from_block_id ||
+                    group.conditional_true_merge->analysis_feasible != group.conditional_true->analysis_feasible ||
+                    group.conditional_false_merge->analysis_feasible != group.conditional_false->analysis_feasible ||
+                    (!group.conditional_true->analysis_feasible && !group.conditional_false->analysis_feasible)) {
+                    add_register_diagnostic(result.diagnostics, "N109AE0009",
+                        "conditional-expression edge group does not form its exact split and independent arm merges");
+                    return result;
+                }
             }
         }
 

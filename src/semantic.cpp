@@ -549,6 +549,32 @@ private:
         }
         case ExprKind::Binary:
             return analyze_binary(expression, scope);
+        case ExprKind::Conditional: {
+            if (expression.children.size() != 3U || !expression.children[0] ||
+                !expression.children[1] || !expression.children[2]) return "<unknown>";
+            const std::string condition = analyze_expression(*expression.children[0], scope);
+            const std::string when_true = analyze_expression(*expression.children[1], scope);
+            const std::string when_false = analyze_expression(*expression.children[2], scope);
+            if (!is_unknown(condition) && !is_boolean(condition)) {
+                error("XSEM0040", "Conditional expression condition must be bool, not '" + condition + "'",
+                      expression.children[0]->span);
+            }
+            const bool true_numeric = is_unknown(when_true) || is_numeric(when_true);
+            const bool false_numeric = is_unknown(when_false) || is_numeric(when_false);
+            if (!true_numeric) {
+                error("XSEM0041", "Conditional true arm must have a numeric scalar type, not '" + when_true + "'",
+                      expression.children[1]->span);
+            }
+            if (!false_numeric) {
+                error("XSEM0042", "Conditional false arm must have a numeric scalar type, not '" + when_false + "'",
+                      expression.children[2]->span);
+            }
+            if (is_unknown(condition) || is_unknown(when_true) || is_unknown(when_false) ||
+                !is_boolean(condition) || !is_numeric(when_true) || !is_numeric(when_false)) {
+                return "<unknown>";
+            }
+            return numeric_result(when_true, when_false);
+        }
         case ExprKind::Call:
             return analyze_call(expression, scope);
         case ExprKind::Member:
