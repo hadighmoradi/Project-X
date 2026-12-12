@@ -2,12 +2,16 @@
 // SPDX-License-Identifier: GPL-3.0-or-later
 
 #include "xfrontend/semantic.hpp"
+#include "xfrontend/numeric_types.hpp"
 #include "xfrontend/control_flow.hpp"
 #include "xfrontend/lifetime.hpp"
 #include "xfrontend/source_manager.hpp"
 
 #include <algorithm>
 #include <cctype>
+#include <cstring>
+#include <limits>
+#include <optional>
 #include <memory>
 #include <sstream>
 #include <unordered_set>
@@ -27,24 +31,20 @@ std::string fold(std::string value) {
 }
 
 bool is_numeric(const std::string& type) {
-    const std::string value = fold(type);
-    return value == "int" || value == "integer" || value == "float" || value == "double";
+    return is_numeric_type_name(type);
 }
 
 bool is_integral(const std::string& type) {
-    const std::string value = fold(type);
-    return value == "int" || value == "integer";
+    return is_integer_type_name(type);
 }
 
 bool is_boolean(const std::string& type) {
-    return fold(type) == "bool" || fold(type) == "boolean";
+    return is_boolean_type_name(type);
 }
 
 std::string canonical_type(const std::string& type) {
-    const std::string value = fold(type);
-    if (value == "integer") return "int";
-    if (value == "boolean") return "bool";
-    return value;
+    const std::string builtin = canonical_builtin_type_name(type);
+    return builtin.empty() ? fold(type) : builtin;
 }
 
 std::string pointer_payload_type(const std::string& type) {
@@ -136,17 +136,282 @@ bool compatible(const std::string& destination, const std::string& source) {
     const std::string dst = canonical_type(destination);
     const std::string src = canonical_type(source);
     if (dst == src) return true;
-    if ((dst == "float" || dst == "double") && is_integral(src)) return true;
-    if (dst == "double" && src == "float") return true;
-    return false;
+    return implicit_conversion_allowed(source, destination);
 }
 
 std::string numeric_result(const std::string& left, const std::string& right) {
-    const std::string lhs = canonical_type(left);
-    const std::string rhs = canonical_type(right);
-    if (lhs == "double" || rhs == "double") return "double";
-    if (lhs == "float" || rhs == "float") return "float";
-    return "int";
+    const auto result = common_numeric_type_name(left, right);
+    return result ? *result : "<unknown>";
+}
+
+bool parse_integer_literal_expression(const Expression& expression,
+                                      std::uint64_t& magnitude,
+                                      bool& negative) noexcept {
+    negative = false;
+    const Expression* literal_expression = &expression;
+    if (expression.kind == ExprKind::Unary &&
+        (expression.text == "-" || expression.text == "+") &&
+        expression.children.size() == 1U && expression.children[0] &&
+        expression.children[0]->kind == ExprKind::Literal) {
+        negative = expression.text == "-";
+        literal_expression = expression.children[0].get();
+    }
+    if (literal_expression->kind != ExprKind::Literal) return false;
+    if (literal_expression->numeric_literal) {
+        const NumericLiteralInfo& info = *literal_expression->numeric_literal;
+        if (info.kind != NumericLiteralKind::Integer || info.suffix != NumericLiteralSuffix::None ||
+            info.integer_magnitude_overflow || !info.separators_valid) return false;
+        magnitude = info.integer_magnitude;
+        return true;
+    }
+    // Compatibility fallback for AST nodes constructed by older tools/tests.
+    return parse_decimal_integer_magnitude(literal_expression->text, magnitude);
+}
+
+// Integer constant evaluation follows the language's promoted fixed-width type,
+// rather than forcing every value through host int64_t. This is required for
+// uint32/uint64 wraparound (for example UINT32_MAX + 1u32 == 0u32) and ensures
+// compile-time divide-by-zero checks observe the value the language will run.
+struct IntegerConstantValue {
+    std::uint64_t bits = 0U;
+    BuiltinTypeId type = BuiltinTypeId::Int32;
+};
+
+std::uint64_t integer_width_mask(std::uint8_t width) noexcept {
+    return width >= 64U ? std::numeric_limits<std::uint64_t>::max()
+                        : ((std::uint64_t{1} << width) - 1U);
+}
+
+std::uint64_t normalize_integer_bits(std::uint64_t bits, BuiltinTypeId type) noexcept {
+    const auto descriptor = describe_builtin_type(type);
+    return descriptor ? bits & integer_width_mask(descriptor->width_bits) : bits;
+}
+
+std::uint64_t convert_integer_constant_bits(const IntegerConstantValue& value,
+                                            BuiltinTypeId destination) noexcept {
+    const auto source_info = describe_builtin_type(value.type);
+    const auto destination_info = describe_builtin_type(destination);
+    if (!source_info || !destination_info) return 0U;
+    std::uint64_t bits = normalize_integer_bits(value.bits, value.type);
+    if (source_info->category == BuiltinTypeCategory::SignedInteger &&
+        source_info->width_bits < destination_info->width_bits) {
+        const std::uint64_t sign_bit = std::uint64_t{1} << (source_info->width_bits - 1U);
+        if ((bits & sign_bit) != 0U) bits |= ~integer_width_mask(source_info->width_bits);
+    }
+    return bits & integer_width_mask(destination_info->width_bits);
+}
+
+std::int64_t signed_integer_constant_value(std::uint64_t bits, std::uint8_t width) noexcept {
+    bits &= integer_width_mask(width);
+    if (width < 64U) {
+        const std::uint64_t sign_bit = std::uint64_t{1} << (width - 1U);
+        if ((bits & sign_bit) != 0U) bits |= ~integer_width_mask(width);
+    }
+    std::int64_t value = 0;
+    static_assert(sizeof(value) == sizeof(bits), "integer bit-cast requires 64-bit int64_t");
+    std::memcpy(&value, &bits, sizeof(value));
+    return value;
+}
+
+std::uint64_t unsigned_bits_from_signed(std::int64_t value) noexcept {
+    std::uint64_t bits = 0U;
+    std::memcpy(&bits, &value, sizeof(bits));
+    return bits;
+}
+
+std::optional<IntegerConstantValue> evaluate_integer_constant_value(
+    const Expression& expression) noexcept {
+    if (expression.kind == ExprKind::Literal && expression.numeric_literal) {
+        const NumericLiteralInfo& literal = *expression.numeric_literal;
+        if (literal.kind != NumericLiteralKind::Integer || literal.integer_magnitude_overflow ||
+            !literal.separators_valid) return std::nullopt;
+        const auto type = resolve_integer_literal_type(literal, false);
+        if (!type || !is_integer_type(*type) ||
+            !can_represent_integer_literal(literal.integer_magnitude, *type)) return std::nullopt;
+        return IntegerConstantValue{normalize_integer_bits(literal.integer_magnitude, *type), *type};
+    }
+    if (expression.kind == ExprKind::Literal && !expression.numeric_literal) {
+        std::uint64_t magnitude = 0U;
+        if (!parse_decimal_integer_magnitude(expression.text, magnitude)) return std::nullopt;
+        const auto type = default_integer_literal_type(magnitude);
+        if (!type) return std::nullopt;
+        return IntegerConstantValue{normalize_integer_bits(magnitude, *type), *type};
+    }
+    if (expression.kind == ExprKind::Unary && expression.children.size() == 1U &&
+        expression.children[0] && (expression.text == "+" || expression.text == "-" ||
+                                   expression.text == "~")) {
+        const Expression& operand_expression = *expression.children[0];
+        if (expression.text == "-" && operand_expression.kind == ExprKind::Literal &&
+            operand_expression.numeric_literal &&
+            operand_expression.numeric_literal->kind == NumericLiteralKind::Integer) {
+            const NumericLiteralInfo& literal = *operand_expression.numeric_literal;
+            const auto source_type = resolve_integer_literal_type(literal, false);
+            const auto negated_context_type = resolve_integer_literal_type(literal, true);
+            if (!negated_context_type || !is_integer_type(*negated_context_type)) return std::nullopt;
+            BuiltinTypeId result_type = *negated_context_type;
+            if (is_signed_integer_type(result_type) &&
+                can_represent_integer_literal(literal.integer_magnitude, result_type, TargetInfo{}, true)) {
+                // The directly-negated signed-minimum spelling is a single
+                // contextual literal case and remains in its signed width.
+            } else {
+                if (!source_type || !can_represent_integer_literal(
+                        literal.integer_magnitude, *source_type, TargetInfo{}, false)) return std::nullopt;
+                const auto promoted = unary_minus_result_type(*source_type);
+                if (!promoted) return std::nullopt;
+                result_type = *promoted;
+            }
+            const std::uint64_t operand_bits = normalize_integer_bits(literal.integer_magnitude, result_type);
+            const std::uint64_t bits = std::uint64_t{0} - operand_bits;
+            return IntegerConstantValue{normalize_integer_bits(bits, result_type), result_type};
+        }
+        const auto operand = evaluate_integer_constant_value(operand_expression);
+        if (!operand) return std::nullopt;
+        if (expression.text == "+") {
+            const auto result_type = unary_plus_result_type(operand->type);
+            if (!result_type) return std::nullopt;
+            return IntegerConstantValue{
+                normalize_integer_bits(convert_integer_constant_bits(*operand, *result_type), *result_type),
+                *result_type};
+        }
+        if (expression.text == "-") {
+            const auto result_type = unary_minus_result_type(operand->type);
+            if (!result_type) return std::nullopt;
+            const auto descriptor = describe_builtin_type(*result_type);
+            if (!descriptor) return std::nullopt;
+            const std::uint64_t converted = convert_integer_constant_bits(*operand, *result_type);
+            return IntegerConstantValue{normalize_integer_bits(std::uint64_t{0} - converted, *result_type),
+                                         *result_type};
+        }
+        const auto result_type = bitwise_not_result_type(operand->type);
+        if (!result_type) return std::nullopt;
+        const std::uint64_t converted = convert_integer_constant_bits(*operand, *result_type);
+        return IntegerConstantValue{normalize_integer_bits(~converted, *result_type), *result_type};
+    }
+    if (expression.kind != ExprKind::Binary || expression.children.size() != 2U ||
+        !expression.children[0] || !expression.children[1]) return std::nullopt;
+
+    const auto lhs = evaluate_integer_constant_value(*expression.children[0]);
+    const auto rhs = evaluate_integer_constant_value(*expression.children[1]);
+    if (!lhs || !rhs) return std::nullopt;
+
+    const std::string& op = expression.text;
+    std::optional<BuiltinTypeId> result_type;
+    if (op == "&" || op == "|" || op == "^") {
+        result_type = bitwise_binary_result_type(lhs->type, rhs->type);
+    } else if (op == "<<" || op == ">>") {
+        result_type = shift_result_type(lhs->type, rhs->type);
+    } else if (op == "+" || op == "-" || op == "*" || op == "/" || op == "%") {
+        result_type = common_numeric_type(lhs->type, rhs->type);
+    } else {
+        return std::nullopt;
+    }
+    if (!result_type || !is_integer_type(*result_type)) return std::nullopt;
+    const auto result_descriptor = describe_builtin_type(*result_type);
+    if (!result_descriptor || result_descriptor->width_bits == 0U) return std::nullopt;
+
+    const std::uint8_t width = result_descriptor->width_bits;
+    const std::uint64_t mask = integer_width_mask(width);
+    const std::uint64_t a = convert_integer_constant_bits(*lhs, *result_type);
+    const std::uint64_t b = convert_integer_constant_bits(*rhs, *result_type);
+    std::uint64_t result = 0U;
+
+    if (op == "+") result = (a + b) & mask;
+    else if (op == "-") result = (a - b) & mask;
+    else if (op == "*") result = (a * b) & mask;
+    else if (op == "&") result = a & b;
+    else if (op == "|") result = a | b;
+    else if (op == "^") result = a ^ b;
+    else if (op == "<<" || op == ">>") {
+        const auto rhs_info = describe_builtin_type(rhs->type);
+        if (!rhs_info) return std::nullopt;
+        std::uint64_t count = rhs->bits & integer_width_mask(rhs_info->width_bits);
+        if (rhs_info->category == BuiltinTypeCategory::SignedInteger) {
+            const std::int64_t signed_count = signed_integer_constant_value(rhs->bits, rhs_info->width_bits);
+            if (signed_count < 0) return std::nullopt;
+            count = static_cast<std::uint64_t>(signed_count);
+        }
+        if (count >= width) return std::nullopt;
+        if (op == "<<") result = (a << static_cast<unsigned int>(count)) & mask;
+        else if (result_descriptor->category == BuiltinTypeCategory::SignedInteger) {
+            result = a >> static_cast<unsigned int>(count);
+            const std::uint64_t sign_bit = std::uint64_t{1} << (width - 1U);
+            if (count != 0U && (a & sign_bit) != 0U) {
+                const unsigned int fill_shift = static_cast<unsigned int>(width - count);
+                result |= (std::numeric_limits<std::uint64_t>::max() << fill_shift) & mask;
+            }
+        } else result = a >> static_cast<unsigned int>(count);
+    } else if (op == "/" || op == "%") {
+        if (b == 0U) return std::nullopt;
+        if (result_descriptor->category == BuiltinTypeCategory::SignedInteger) {
+            const std::int64_t signed_a = signed_integer_constant_value(a, width);
+            const std::int64_t signed_b = signed_integer_constant_value(b, width);
+            if (signed_a == std::numeric_limits<std::int64_t>::min() && signed_b == -1) return std::nullopt;
+            const std::int64_t signed_result = op == "/" ? signed_a / signed_b : signed_a % signed_b;
+            result = unsigned_bits_from_signed(signed_result) & mask;
+        } else {
+            result = op == "/" ? (a / b) : (a % b);
+        }
+    }
+    return IntegerConstantValue{result & mask, *result_type};
+}
+
+// Convert a typed fixed-width integer constant into a sign+magnitude pair for
+// range-sensitive diagnostics such as Shift count and signed-minimum / -1.
+bool parse_integer_constant_expression(const Expression& expression,
+                                        std::uint64_t& magnitude,
+                                        bool& negative) noexcept {
+    const auto value = evaluate_integer_constant_value(expression);
+    if (!value) return false;
+    const auto descriptor = describe_builtin_type(value->type);
+    if (!descriptor) return false;
+    negative = false;
+    magnitude = value->bits & integer_width_mask(descriptor->width_bits);
+    if (descriptor->category == BuiltinTypeCategory::SignedInteger) {
+        const std::uint64_t sign_bit = std::uint64_t{1} << (descriptor->width_bits - 1U);
+        if ((magnitude & sign_bit) != 0U) {
+            negative = true;
+            magnitude = (std::uint64_t{0} - magnitude) & integer_width_mask(descriptor->width_bits);
+        }
+    }
+    return true;
+}
+
+// Shift counts are range-checked across the full uint64 domain, so a direct
+// unsigned literal must not be forced through the signed constant evaluator.
+bool parse_integer_constant_for_range(const Expression& expression,
+                                      std::uint64_t& magnitude,
+                                      bool& negative) noexcept {
+    negative = false;
+    const Expression* literal = &expression;
+    if (expression.kind == ExprKind::Unary && expression.children.size() == 1U &&
+        expression.children[0] && (expression.text == "+" || expression.text == "-")) {
+        negative = expression.text == "-";
+        literal = expression.children[0].get();
+    }
+    if (literal->kind == ExprKind::Literal && literal->numeric_literal) {
+        const NumericLiteralInfo& info = *literal->numeric_literal;
+        if (info.kind != NumericLiteralKind::Integer || info.integer_magnitude_overflow ||
+            !info.separators_valid) return false;
+        magnitude = info.integer_magnitude;
+        return true;
+    }
+    if (literal->kind == ExprKind::Literal && !literal->numeric_literal) {
+        return parse_decimal_integer_magnitude(literal->text, magnitude);
+    }
+    return parse_integer_constant_expression(expression, magnitude, negative);
+}
+
+bool expression_matches_expected_type(const std::string& expected,
+                                      const std::string& actual,
+                                      const Expression& expression) {
+    if (compatible(expected, actual)) return true;
+    std::uint64_t magnitude = 0U;
+    bool negative = false;
+    if (!parse_integer_literal_expression(expression, magnitude, negative)) return false;
+    const std::string canonical = canonical_builtin_type_name(expected);
+    const auto destination = resolve_builtin_type(canonical);
+    return destination && can_contextualize_integer_literal(
+        magnitude, *destination, TargetInfo{}, negative);
 }
 
 bool is_comparison(const std::string& op) {
@@ -200,6 +465,7 @@ private:
     std::unordered_set<std::string> import_roots_;
     std::unordered_map<std::string, std::string> inferred_returns_;
     std::unordered_set<std::string> reported_unresolved_;
+    std::string active_expected_return_type_;
 
     void error(const char* code, const std::string& message, const SourceSpan& span) {
         result_.diagnostics.push_back(Diagnostic{code, message, span});
@@ -327,7 +593,10 @@ private:
                              true, true, false);
         }
         std::vector<std::string> return_types;
+        const std::string previous_expected_return_type = active_expected_return_type_;
+        active_expected_return_type_ = function.return_type;
         analyze_statement(*function.body, root, 0, return_types, true);
+        active_expected_return_type_ = previous_expected_return_type;
 
         std::string inferred;
         bool saw_void = false;
@@ -339,11 +608,17 @@ private:
                 saw_value = true;
                 if (is_unknown(inferred)) {
                     inferred = type;
+                } else if (is_numeric(inferred) && is_numeric(type)) {
+                    const std::string common = numeric_result(inferred, type);
+                    if (is_unknown(common)) {
+                        error("XSEM0010", "Function has incompatible return types '" + inferred +
+                              "' and '" + type + "'", function.span);
+                    } else {
+                        inferred = common;
+                    }
                 } else if (!compatible(inferred, type) && !compatible(type, inferred)) {
                     error("XSEM0010", "Function has incompatible return types '" + inferred +
                           "' and '" + type + "'", function.span);
-                } else if (is_numeric(inferred) && is_numeric(type)) {
-                    inferred = numeric_result(inferred, type);
                 }
             }
         }
@@ -404,9 +679,12 @@ private:
         case StatementKind::VariableDeclaration: {
             std::string initializer_type = "<unknown>";
             if (!statement.expressions.empty() && statement.expressions[0]) {
-                initializer_type = analyze_expression(*statement.expressions[0], scope);
+                initializer_type = analyze_expression(*statement.expressions[0], scope, statement.type_name);
             }
-            if (!statement.type_name.empty() && !compatible(statement.type_name, initializer_type)) {
+            if (!statement.type_name.empty() && !compatible(statement.type_name, initializer_type) &&
+                !statement.expressions.empty() && statement.expressions[0] &&
+                !expression_matches_expected_type(statement.type_name, initializer_type,
+                                                  *statement.expressions[0])) {
                 error("XSEM0013", "Cannot initialize '" + statement.type_name +
                       "' variable with '" + initializer_type + "'", statement.span);
             }
@@ -417,11 +695,15 @@ private:
         case StatementKind::Assignment: {
             if (statement.expressions.size() < 2U || !statement.expressions[0] || !statement.expressions[1]) break;
             const Expression& target = *statement.expressions[0];
-            const std::string value_type = analyze_expression(*statement.expressions[1], scope);
+            VariableSymbol* assignment_target = target.kind == ExprKind::Identifier
+                ? lookup(&scope, target.text) : nullptr;
+            const std::string value_type = analyze_expression(*statement.expressions[1], scope,
+                assignment_target != nullptr ? assignment_target->type : std::string{});
             if (target.kind == ExprKind::Identifier) {
-                VariableSymbol* symbol = lookup(&scope, target.text);
+                VariableSymbol* symbol = assignment_target;
                 if (symbol != nullptr) {
-                    if (!compatible(symbol->type, value_type)) {
+                    if (!expression_matches_expected_type(symbol->type, value_type,
+                                                          *statement.expressions[1])) {
                         error("XSEM0014", "Cannot assign '" + value_type + "' to '" + symbol->type +
                               "' variable '" + target.text + "'", statement.span);
                     }
@@ -447,7 +729,14 @@ private:
             if (statement.expressions.empty() || !statement.expressions[0]) {
                 return_types.push_back("void");
             } else {
-                return_types.push_back(analyze_expression(*statement.expressions[0], scope));
+                const Expression& value = *statement.expressions[0];
+                const std::string actual = analyze_expression(value, scope, active_expected_return_type_);
+                if (!active_expected_return_type_.empty() &&
+                    expression_matches_expected_type(active_expected_return_type_, actual, value)) {
+                    return_types.push_back(active_expected_return_type_);
+                } else {
+                    return_types.push_back(actual);
+                }
             }
             break;
         case StatementKind::If: {
@@ -510,14 +799,63 @@ private:
         }
     }
 
-    std::string analyze_expression(const Expression& expression, Scope& scope) {
+    std::string analyze_expression(const Expression& expression, Scope& scope,
+                                   const std::string& expected_type = {}) {
         switch (expression.kind) {
-        case ExprKind::Literal:
-            return literal_type(expression.text);
+        case ExprKind::Literal: {
+            const std::string actual = literal_type(expression);
+            if (actual == "<error>") {
+                error("XSEM0046", "Numeric literal is outside the range of its suffix or default type",
+                      expression.span);
+                return actual;
+            }
+            if (!expected_type.empty() && expression_matches_expected_type(
+                    expected_type, actual, expression)) return expected_type;
+            return actual;
+        }
         case ExprKind::Identifier:
             return resolve_identifier(expression, scope);
         case ExprKind::Unary: {
             if (expression.children.empty() || !expression.children[0]) return "<unknown>";
+            if (expression.text == "-" && expression.children.size() == 1U &&
+                expression.children[0] && expression.children[0]->kind == ExprKind::Literal) {
+                const Expression& literal_expression = *expression.children[0];
+                std::uint64_t magnitude = 0U;
+                bool negative = false;
+                const bool parsed_unsuffixed =
+                    parse_integer_literal_expression(expression, magnitude, negative) && negative;
+                const bool parsed_suffixed = literal_expression.numeric_literal &&
+                    literal_expression.numeric_literal->kind == NumericLiteralKind::Integer &&
+                    !literal_expression.numeric_literal->integer_magnitude_overflow &&
+                    literal_expression.numeric_literal->separators_valid;
+                if (parsed_unsuffixed || parsed_suffixed) {
+                    if (parsed_suffixed) magnitude = literal_expression.numeric_literal->integer_magnitude;
+                    std::optional<BuiltinTypeId> resolved;
+                    if (literal_expression.numeric_literal) {
+                        resolved = resolve_integer_literal_type(*literal_expression.numeric_literal, true);
+                    } else {
+                        resolved = default_integer_literal_type(magnitude, true);
+                    }
+                    std::optional<BuiltinTypeId> result_type;
+                    if (resolved) {
+                        if (is_signed_integer_type(*resolved) &&
+                            can_represent_integer_literal(magnitude, *resolved, TargetInfo{}, true)) {
+                            result_type = resolved;
+                        } else if (can_represent_integer_literal(magnitude, *resolved, TargetInfo{}, false)) {
+                            result_type = unary_minus_result_type(*resolved);
+                        }
+                    }
+                    const std::string actual = result_type
+                        ? canonical_builtin_type_name(builtin_type_name(*result_type)) : "<error>";
+                    if (actual == "<error>") {
+                        error("XSEM0046", "Negated integer literal is outside the range of its suffix or default type",
+                              expression.span);
+                        return actual;
+                    }
+                    return !expected_type.empty() && expression_matches_expected_type(
+                        expected_type, actual, expression) ? expected_type : actual;
+                }
+            }
             const std::string operand = analyze_expression(*expression.children[0], scope);
             if (expression.text == "!") {
                 if (!is_unknown(operand) && !is_boolean(operand)) {
@@ -528,12 +866,21 @@ private:
             if (expression.text == "~") {
                 if (!is_unknown(operand) && !is_integral(operand)) {
                     error("XSEM0020", "Bitwise complement requires an integer operand", expression.span);
+                    return "<unknown>";
                 }
-                return "int";
+                const auto result = bitwise_not_result_type_name(operand);
+                return result ? *result : "<unknown>";
             }
-            if ((expression.text == "+" || expression.text == "-") &&
-                !is_unknown(operand) && !is_numeric(operand)) {
-                error("XSEM0021", "Unary arithmetic requires a numeric operand", expression.span);
+            if (expression.text == "+" || expression.text == "-") {
+                if (!is_unknown(operand) && !is_numeric(operand)) {
+                    error("XSEM0021", "Unary arithmetic requires a numeric operand", expression.span);
+                    return "<unknown>";
+                }
+                if (is_unknown(operand)) return "<unknown>";
+                const auto result = expression.text == "+"
+                    ? unary_plus_result_type_name(operand)
+                    : unary_minus_result_type_name(operand);
+                return result ? *result : "<unknown>";
             }
             if (expression.text == "&") return operand + "*";
             if (expression.text == "*") {
@@ -553,14 +900,24 @@ private:
             if (expression.children.size() != 3U || !expression.children[0] ||
                 !expression.children[1] || !expression.children[2]) return "<unknown>";
             const std::string condition = analyze_expression(*expression.children[0], scope);
-            const std::string when_true = analyze_expression(*expression.children[1], scope);
-            const std::string when_false = analyze_expression(*expression.children[2], scope);
+            const std::string when_true = analyze_expression(*expression.children[1], scope, expected_type);
+            const std::string when_false = analyze_expression(*expression.children[2], scope, expected_type);
             if (!is_unknown(condition) && !is_boolean(condition)) {
                 error("XSEM0040", "Conditional expression condition must be bool, not '" + condition + "'",
                       expression.children[0]->span);
             }
-            const bool true_numeric = is_unknown(when_true) || is_numeric(when_true);
-            const bool false_numeric = is_unknown(when_false) || is_numeric(when_false);
+            std::string contextual_true = when_true;
+            std::string contextual_false = when_false;
+            if (is_numeric(when_false) && expression_matches_expected_type(
+                    when_false, when_true, *expression.children[1])) {
+                contextual_true = when_false;
+            }
+            if (is_numeric(when_true) && expression_matches_expected_type(
+                    when_true, when_false, *expression.children[2])) {
+                contextual_false = when_true;
+            }
+            const bool true_numeric = is_unknown(contextual_true) || is_numeric(contextual_true);
+            const bool false_numeric = is_unknown(contextual_false) || is_numeric(contextual_false);
             if (!true_numeric) {
                 error("XSEM0041", "Conditional true arm must have a numeric scalar type, not '" + when_true + "'",
                       expression.children[1]->span);
@@ -570,10 +927,15 @@ private:
                       expression.children[2]->span);
             }
             if (is_unknown(condition) || is_unknown(when_true) || is_unknown(when_false) ||
-                !is_boolean(condition) || !is_numeric(when_true) || !is_numeric(when_false)) {
+                !is_boolean(condition) || !is_numeric(contextual_true) || !is_numeric(contextual_false)) {
                 return "<unknown>";
             }
-            return numeric_result(when_true, when_false);
+            const std::string common = numeric_result(contextual_true, contextual_false);
+            if (is_unknown(common)) {
+                error("XSEM0043", "Conditional expression arms have no lossless common numeric type",
+                      expression.span);
+            }
+            return common;
         }
         case ExprKind::Call:
             return analyze_call(expression, scope);
@@ -601,11 +963,15 @@ private:
                 const std::string next = analyze_expression(*child, scope);
                 if (is_unknown(element_type)) {
                     element_type = next;
+                } else if (is_numeric(element_type) && is_numeric(next)) {
+                    element_type = numeric_result(element_type, next);
+                    if (is_unknown(element_type)) {
+                        error("XSEM0023", "List literal elements have no lossless common numeric type",
+                              child->span);
+                    }
                 } else if (!compatible(element_type, next) || !compatible(next, element_type)) {
                     error("XSEM0023", "List literal elements must have compatible types", child->span);
                     element_type = "<unknown>";
-                } else if (is_numeric(element_type) && is_numeric(next)) {
-                    element_type = numeric_result(element_type, next);
                 }
             }
             return "List[" + (is_unknown(element_type) ? std::string("<unknown>") : element_type) + "]";
@@ -614,13 +980,31 @@ private:
         return "<unknown>";
     }
 
-    std::string literal_type(const std::string& text) const {
-        const std::string value = fold(text);
+    std::string literal_type(const Expression& expression) const {
+        const std::string value = fold(expression.text);
         if (value == "true" || value == "false") return "bool";
         if (value == "null") return "null";
-        if (!text.empty() && text.front() == '"') return "string";
-        if (text.find_first_of(".eE") != std::string::npos) return "float";
-        return "int";
+        if (expression.character_value) return "char";
+        if (!expression.text.empty() && expression.text.front() == '"') return "string";
+        if (expression.numeric_literal) {
+            const NumericLiteralInfo& info = *expression.numeric_literal;
+            if (info.kind == NumericLiteralKind::Floating) {
+                const auto resolved = resolve_floating_literal_type(info);
+                double parsed_value = 0.0;
+                if (!resolved || !parse_floating_literal_value(info, parsed_value)) return "<error>";
+                return canonical_builtin_type_name(builtin_type_name(*resolved));
+            }
+            const auto resolved = resolve_integer_literal_type(info, false);
+            if (!resolved || !can_represent_integer_literal(
+                    info.integer_magnitude, *resolved, TargetInfo{}, false)) return "<error>";
+            return canonical_builtin_type_name(builtin_type_name(*resolved));
+        }
+        // Compatibility fallback for non-parser AST producers.
+        if (expression.text.find_first_of(".eE") != std::string::npos) return "double";
+        std::uint64_t magnitude = 0U;
+        const auto resolved = parse_decimal_integer_magnitude(expression.text, magnitude)
+            ? default_integer_literal_type(magnitude, false) : std::nullopt;
+        return resolved ? canonical_builtin_type_name(builtin_type_name(*resolved)) : "<error>";
     }
 
     std::string resolve_identifier(const Expression& expression, Scope& scope) {
@@ -649,10 +1033,17 @@ private:
             if ((!is_unknown(left) && !is_numeric(left)) || (!is_unknown(right) && !is_numeric(right))) {
                 error("XSEM0024", "Range endpoints must be numeric", expression.span);
             }
-            if (!is_unknown(left) && !is_unknown(right) && !compatible(left, right) && !compatible(right, left)) {
+            std::string common = "<unknown>";
+            if (is_numeric(left) && is_numeric(right)) {
+                common = numeric_result(left, right);
+                if (is_unknown(common)) {
+                    error("XSEM0025", "Range endpoints have no lossless common numeric type", expression.span);
+                }
+            } else if (!is_unknown(left) && !is_unknown(right) &&
+                       !compatible(left, right) && !compatible(right, left)) {
                 error("XSEM0025", "Range endpoints must have compatible types", expression.span);
             }
-            return "Range<" + (is_numeric(left) && is_numeric(right) ? numeric_result(left, right) : "<unknown>") + ">";
+            return "Range<" + common + ">";
         }
         if (op == "&&" || op == "||") {
             if ((!is_unknown(left) && !is_boolean(left)) || (!is_unknown(right) && !is_boolean(right))) {
@@ -661,32 +1052,105 @@ private:
             return "bool";
         }
         if (is_comparison(op)) {
-            if (!is_unknown(left) && !is_unknown(right) &&
-                !compatible(left, right) && !compatible(right, left) &&
-                !(is_numeric(left) && is_numeric(right))) {
-                error("XSEM0027", "Comparison operands have incompatible types '" + left + "' and '" + right + "'", expression.span);
+            if (!is_unknown(left) && !is_unknown(right)) {
+                if (is_numeric(left) && is_numeric(right)) {
+                    if (is_unknown(numeric_result(left, right))) {
+                        error("XSEM0027", "Comparison operands have no lossless common numeric type '" +
+                              left + "' and '" + right + "'", expression.span);
+                    }
+                } else if (!compatible(left, right) && !compatible(right, left)) {
+                    error("XSEM0027", "Comparison operands have incompatible types '" + left +
+                          "' and '" + right + "'", expression.span);
+                }
             }
             return "bool";
         }
         if (op == "+" && canonical_type(left) == "string" && canonical_type(right) == "string") {
             return "string";
         }
-        if (op == "&" || op == "|" || op == "^" || op == "<<" || op == ">>") {
+        if (op == "&" || op == "|" || op == "^") {
             if ((!is_unknown(left) && !is_integral(left)) || (!is_unknown(right) && !is_integral(right))) {
                 error("XSEM0028", "Bitwise operators require integer operands", expression.span);
+                return "<unknown>";
             }
-            return "int";
+            if (is_unknown(left) || is_unknown(right)) return "<unknown>";
+            const auto result = bitwise_binary_result_type_name(left, right);
+            if (!result) {
+                error("XSEM0038", "Bitwise operands have no lossless common integer type", expression.span);
+                return "<unknown>";
+            }
+            return *result;
+        }
+        if (op == "<<" || op == ">>") {
+            if ((!is_unknown(left) && !is_integral(left)) || (!is_unknown(right) && !is_integral(right))) {
+                error("XSEM0028", "Shift operators require integer operands", expression.span);
+                return "<unknown>";
+            }
+            if (is_unknown(left) || is_unknown(right)) return "<unknown>";
+            const auto result = shift_result_type_name(left, right);
+            if (!result) {
+                error("XSEM0039", "Shift operand types are invalid", expression.span);
+                return "<unknown>";
+            }
+            std::uint64_t constant_count = 0U;
+            bool negative_count = false;
+            if (parse_integer_constant_for_range(*expression.children[1],
+                                                 constant_count, negative_count)) {
+                const std::string builtin = canonical_builtin_type_name(left);
+                const auto shifted_type = resolve_builtin_type(builtin);
+                if (negative_count || !shifted_type ||
+                    !valid_shift_count(constant_count, *shifted_type)) {
+                    error("XSEM0045", "Constant shift count must be within the promoted left operand width",
+                          expression.children[1]->span);
+                    return "<unknown>";
+                }
+            }
+            return *result;
         }
         if ((!is_unknown(left) && !is_numeric(left)) || (!is_unknown(right) && !is_numeric(right))) {
             error("XSEM0029", "Arithmetic operators require numeric operands", expression.span);
             return "<unknown>";
         }
-        if (!is_unknown(left) && !is_unknown(right) && !compatible(left, right) && !compatible(right, left)) {
-            error("XSEM0030", "Arithmetic operands have incompatible types", expression.span);
+        if (is_unknown(left) || is_unknown(right)) return "<unknown>";
+        const std::string common = numeric_result(left, right);
+        if (is_unknown(common)) {
+            error("XSEM0030", "Arithmetic operands have no lossless common numeric type", expression.span);
             return "<unknown>";
         }
-        if (is_unknown(left) || is_unknown(right)) return "<unknown>";
-        return numeric_result(left, right);
+        if (op == "/" || op == "%") {
+            const auto operation_type = resolve_builtin_type(canonical_builtin_type_name(common));
+            std::uint64_t divisor_magnitude = 0U;
+            bool divisor_negative = false;
+            if (operation_type && is_integer_type(*operation_type) &&
+                parse_integer_constant_expression(*expression.children[1], divisor_magnitude,
+                                                   divisor_negative) && divisor_magnitude == 0U) {
+                error("XSEM0047", "Integer division or remainder by a constant zero is not allowed",
+                      expression.children[1]->span);
+                return "<unknown>";
+            }
+            // Signed minimum divided by -1 cannot produce a value in the
+            // operation type. Keep this explicit in Semantic instead of relying
+            // on a target-specific hardware divide exception.
+            std::uint64_t dividend_magnitude = 0U;
+            bool dividend_negative = false;
+            std::uint64_t negative_one_magnitude = 0U;
+            bool negative_one_sign = false;
+            if (operation_type && is_signed_integer_type(*operation_type) &&
+                parse_integer_constant_expression(*expression.children[0], dividend_magnitude,
+                                                   dividend_negative) && dividend_negative &&
+                parse_integer_constant_expression(*expression.children[1], negative_one_magnitude,
+                                                   negative_one_sign) && negative_one_sign &&
+                negative_one_magnitude == 1U) {
+                const auto descriptor = describe_builtin_type(*operation_type);
+                if (descriptor && descriptor->width_bits > 0U && descriptor->width_bits <= 64U &&
+                    dividend_magnitude == (std::uint64_t{1} << (descriptor->width_bits - 1U))) {
+                    error("XSEM0048", "Signed minimum divided or reduced by -1 overflows its integer type",
+                          expression.span);
+                    return "<unknown>";
+                }
+            }
+        }
+        return common;
     }
 
     bool is_imported_qualified_callee(const Expression& callee) const {
@@ -759,7 +1223,10 @@ private:
                     }
                 } else if (canonical_type(expected) == canonical_type(actual)) {
                     score += 2;
-                } else if (compatible(expected, actual)) {
+                } else if (index + 1U < expression.children.size() &&
+                           expression.children[index + 1U] &&
+                           expression_matches_expected_type(expected, actual,
+                               *expression.children[index + 1U])) {
                     score += 1;
                 } else {
                     viable = false;
@@ -842,7 +1309,10 @@ private:
                     }
                     if (canonical_type(parameter_type) == canonical_type(argument_types[index])) {
                         score += 2;
-                    } else if (compatible(parameter_type, argument_types[index])) {
+                    } else if (index + 1U < expression.children.size() &&
+                               expression.children[index + 1U] &&
+                               expression_matches_expected_type(parameter_type,
+                                   argument_types[index], *expression.children[index + 1U])) {
                         score += 1;
                     } else {
                         viable = false;

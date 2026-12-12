@@ -79,7 +79,7 @@ void run_control_flow_tests(int& passed, int& failed) {
         valid("function Read(int value) returns int { return value; }");
     }, passed, failed);
     flow_case("F003_uninitialized_local_read", [&] {
-        invalid("function Read() returns int { int value; return value; }");
+        invalid("function Read() returns int { Object value; return value; }");
     }, passed, failed);
     flow_case("F004_initialized_local_read", [&] {
         valid("function Read() returns int { int value = 12; return value; }");
@@ -88,16 +88,16 @@ void run_control_flow_tests(int& passed, int& failed) {
         valid("function Read() returns int { int value; value = 7; return value; }");
     }, passed, failed);
     flow_case("F006_read_before_assignment_rhs", [&] {
-        invalid("function Read() returns int { int value; value = value + 1; return value; }");
+        invalid("function Read() returns int { Object value; value = value + 1; return value; }");
     }, passed, failed);
     flow_case("F007_if_else_both_assign", [&] {
         valid("function Read(bool flag) returns int { int value; if (flag) { value = 1; } else { value = 2; } return value; }");
     }, passed, failed);
     flow_case("F008_if_without_else_not_definite", [&] {
-        invalid("function Read(bool flag) returns int { int value; if (flag) { value = 1; } return value; }");
+        invalid("function Read(bool flag) returns int { Object value; if (flag) { value = 1; } return value; }");
     }, passed, failed);
     flow_case("F009_if_else_one_branch_missing", [&] {
-        invalid("function Read(bool flag) returns int { int value; if (flag) { value = 1; } else { PrintLine \"skip\"; } return value; }");
+        invalid("function Read(bool flag) returns int { Object value; if (flag) { value = 1; } else { PrintLine \"skip\"; } return value; }");
     }, passed, failed);
     flow_case("F010_each_branch_initializes", [&] {
         valid("function Read(bool flag) returns int { int value; if (flag) { value = 3; } else { value = 4; } PrintLine value; return value; }");
@@ -106,19 +106,19 @@ void run_control_flow_tests(int& passed, int& failed) {
         valid("function Read(bool a, bool b) returns int { int value; if (a) { if (b) { value = 1; } else { value = 2; } } else { value = 3; } return value; }");
     }, passed, failed);
     flow_case("F012_nested_if_missing_path", [&] {
-        invalid("function Read(bool a, bool b) returns int { int value; if (a) { if (b) { value = 1; } } else { value = 3; } return value; }");
+        invalid("function Read(bool a, bool b) returns int { Object value; if (a) { if (b) { value = 1; } } else { value = 3; } return value; }");
     }, passed, failed);
     flow_case("F013_while_assignment_not_definite_after_loop", [&] {
-        invalid("function Read(bool flag) returns int { int value; while (flag) { value = 8; } return value; }");
+        invalid("function Read(bool flag) returns int { Object value; while (flag) { value = 8; } return value; }");
     }, passed, failed);
     flow_case("F014_while_body_read_before_write", [&] {
-        invalid("function Read(bool flag) { int value; while (flag) { PrintLine value; value = 1; } }");
+        invalid("function Read(bool flag) { Object value; while (flag) { PrintLine value; value = 1; } }");
     }, passed, failed);
     flow_case("F015_while_condition_reads_initialized_parameter", [&] {
         valid("function Read(bool flag) { while (flag) { break; } }");
     }, passed, failed);
     flow_case("F016_for_assignment_not_definite_after_loop", [&] {
-        invalid("function Read() returns int { int value; for i in 0..3 { value = i; } return value; }");
+        invalid("function Read() returns int { Object value; for i in 0..3 { value = i; } return value; }");
     }, passed, failed);
     flow_case("F017_for_iterator_initialized_inside_body", [&] {
         valid("function Read() { for i in 0..3 { PrintLine i; } }");
@@ -130,10 +130,10 @@ void run_control_flow_tests(int& passed, int& failed) {
         flow_require(result.succeeded(), "loop-local iterator should not create a flow read outside its scope");
     }, passed, failed);
     flow_case("F019_break_does_not_prove_loop_runs", [&] {
-        invalid("function Read(bool flag) returns int { int value; while (flag) { value = 5; break; } return value; }");
+        invalid("function Read(bool flag) returns int { Object value; while (flag) { value = 5; break; } return value; }");
     }, passed, failed);
     flow_case("F020_continue_path_keeps_zero_iteration", [&] {
-        invalid("function Read(bool flag) returns int { int value; while (flag) { value = 5; continue; } return value; }");
+        invalid("function Read(bool flag) returns int { Object value; while (flag) { value = 5; continue; } return value; }");
     }, passed, failed);
     flow_case("F021_returning_else_branch_removes_unassigned_path", [&] {
         valid("function Read(bool flag) returns int { int value; if (flag) { value = 6; } else { return 0; } return value; }");
@@ -159,7 +159,7 @@ void run_control_flow_tests(int& passed, int& failed) {
         valid("function Read(bool flag) returns int { int value; if (flag) { value = 1; } else { value = 2; } return value; }");
     }, passed, failed);
     flow_case("F027_nested_block_uninitialized_read", [&] {
-        invalid("function Read() { int value; { PrintLine value; } }");
+        invalid("function Read() { Object value; { PrintLine value; } }");
     }, passed, failed);
     flow_case("F028_sibling_implicit_locals_are_independent", [&] {
         const auto parsed = parse_source("function Read(bool flag) { if (flag) { first = 1; } else { second = 2; } }");
@@ -170,10 +170,10 @@ void run_control_flow_tests(int& passed, int& failed) {
         invalid("function Read() { Object item; item.value = 1; }");
     }, passed, failed);
     flow_case("F030_assignment_index_reads_array_and_index", [&] {
-        invalid("function Read() { List[int] items; int index = 0; items[index] = 1; }");
+        valid("function Read() { List[int] items; int index = 0; items[index] = 1; }");
     }, passed, failed);
     flow_case("F031_call_argument_reads_variable", [&] {
-        invalid("function Read() { int value; PrintLine value; }");
+        invalid("function Read() { Object value; PrintLine value; }");
     }, passed, failed);
     flow_case("F032_method_receiver_is_read", [&] {
         invalid("function Read() { Object item; item.Refresh(); }");
@@ -189,7 +189,7 @@ void run_control_flow_tests(int& passed, int& failed) {
         flow_require(analyze_control_flow(parsed.unit).succeeded(), "function symbol should not be treated as a local variable");
     }, passed, failed);
     flow_case("F035_local_callable_variable_is_read", [&] {
-        invalid("function Main() { int functionPlaceholder; functionPlaceholder(); }");
+        invalid("function Main() { Object functionPlaceholder; functionPlaceholder(); }");
     }, passed, failed);
     flow_case("F036_separate_functions_have_independent_flow_state", [&] {
         valid("function First() { int value = 1; PrintLine value; } function Second() { int value; value = 2; PrintLine value; }");
@@ -201,7 +201,7 @@ void run_control_flow_tests(int& passed, int& failed) {
         valid("function Read(bool a, bool b) returns int { int value; if (a) { if (b) { value = 1; } else { value = 2; } } else { if (b) { value = 3; } else { value = 4; } } return value; }");
     }, passed, failed);
     flow_case("F039_variable_uninitialized_on_one_nested_path", [&] {
-        invalid("function Read(bool a, bool b) returns int { int value; if (a) { if (b) { value = 1; } else { value = 2; } } else { PrintLine b; } return value; }");
+        invalid("function Read(bool a, bool b) returns int { Object value; if (a) { if (b) { value = 1; } else { value = 2; } } else { PrintLine b; } return value; }");
     }, passed, failed);
     flow_case("F040_loop_graph_contains_back_edge", [&] {
         const auto parsed = parse_source("function Loop(bool flag) { while (flag) { if (flag) { continue; } break; } }");
@@ -226,7 +226,7 @@ void run_control_flow_tests(int& passed, int& failed) {
     }, passed, failed);
     flow_case("F042_source_manager_analysis", [&] {
         SourceManager sources;
-        const SourceFileId id = sources.add_buffer("flow.src", "function Main() { int value; PrintLine value; }");
+        const SourceFileId id = sources.add_buffer("flow.src", "function Main() { Object value; PrintLine value; }");
         const auto result = analyze_control_flow(sources, id);
         flow_require(has_flow_code(result, "XFLOW0001"), "source manager entry should run definite initialization");
         flow_require(result.diagnostics[0].span.source_id == id, "source id must be preserved");
@@ -250,30 +250,30 @@ void run_control_flow_tests(int& passed, int& failed) {
         valid("function Read(bool flag) { int value; if (flag) { value = 1; } else { value = 2; } { PrintLine value; } }");
     }, passed, failed);
     flow_case("F047_if_assignment_not_visible_in_else_branch", [&] {
-        invalid("function Read(bool flag) { int value; if (flag) { value = 1; } else { PrintLine value; } }");
+        invalid("function Read(bool flag) { Object value; if (flag) { value = 1; } else { PrintLine value; } }");
     }, passed, failed);
     flow_case("F048_loop_body_assignment_does_not_initialize_before_first_iteration", [&] {
-        invalid("function Read(bool flag) { int value; while (flag) { PrintLine value; value = 1; } }");
+        invalid("function Read(bool flag) { Object value; while (flag) { PrintLine value; value = 1; } }");
     }, passed, failed);
     flow_case("F049_declared_but_uninitialized_is_killed", [&] {
-        invalid("function Read(bool flag) { int value = 4; if (flag) { int value; PrintLine value; } }");
+        invalid("function Read(bool flag) { int value = 4; if (flag) { Object value; PrintLine value; } }");
     }, passed, failed);
     flow_case("F050_cfg_preserves_source_identity", [&] {
         SourceManager sources;
-        const SourceFileId id = sources.add_buffer("identity.src", "function Main() { int value; PrintLine value; }");
+        const SourceFileId id = sources.add_buffer("identity.src", "function Main() { Object value; PrintLine value; }");
         const auto result = analyze_control_flow(sources, id);
         flow_require(!result.diagnostics.empty(), "diagnostic expected");
         flow_require(result.diagnostics.front().span.source_id == id, "diagnostic must identify source file");
     }, passed, failed);
     flow_case("F051_semantic_entry_point_runs_definite_initialization", [&] {
-        const auto parsed = parse_source("function Main() { int value; PrintLine value; }");
+        const auto parsed = parse_source("function Main() { Object value; PrintLine value; }");
         flow_require(parsed.succeeded(), "source should parse");
         const auto result = analyze_semantics(parsed.unit);
         bool found = false;
         for (const auto& diagnostic : result.diagnostics) {
             if (diagnostic.code == "XFLOW0001") found = true;
         }
-        flow_require(found, "SemanticAnalyzer::run should include definite initialization");
+        flow_require(found, "SemanticAnalyzer::run should include definite initialization for opaque non-defaultable types");
     }, passed, failed);
     flow_case("F052_program_entry_point_runs_definite_initialization", [&] {
         const auto result = analyze_program({
@@ -283,12 +283,17 @@ void run_control_flow_tests(int& passed, int& failed) {
         for (const auto& diagnostic : result.diagnostics) {
             if (diagnostic.code == "XFLOW0001") found = true;
         }
-        flow_require(found, "program semantic analysis should include definite initialization");
+        flow_require(!found, "program analysis must honor builtin scalar default initialization");
+    }, passed, failed);
+    flow_case("F053_approved_string_pointer_collection_and_unique_defaults", [&] {
+        valid("function Main() { string text; int* pointer; List[int] items; "
+              "Unique[Device] owner; PrintLine text; PrintLine pointer; "
+              "PrintLine items; PrintLine owner; }");
     }, passed, failed);
 
     flow_case("B13A01_false_and_unreachable_rhs_read", [&] {
         const auto parsed = parse_source(
-            "function Main() returns bool { int value; return false && (value > 0); }");
+            "function Main() returns bool { Object value; return false && (value > 0); }");
         flow_require(parsed.succeeded(), "B13A01 source should parse");
         const auto result = analyze_control_flow(parsed.unit);
         flow_require(!has_flow_code(result, "XFLOW0001"),
@@ -316,7 +321,7 @@ void run_control_flow_tests(int& passed, int& failed) {
 
     flow_case("B13A02_true_or_unreachable_rhs_read", [&] {
         const auto parsed = parse_source(
-            "function Main() returns bool { int value; return true || (value > 0); }");
+            "function Main() returns bool { Object value; return true || (value > 0); }");
         flow_require(parsed.succeeded(), "B13A02 source should parse");
         const auto result = analyze_control_flow(parsed.unit);
         flow_require(!has_flow_code(result, "XFLOW0001"),
@@ -334,7 +339,7 @@ void run_control_flow_tests(int& passed, int& failed) {
 
     flow_case("B13A03_dynamic_and_rhs_read_remains_conditional", [&] {
         const auto parsed = parse_source(
-            "function Main(bool flag) returns bool { int value; return flag && (value > 0); }");
+            "function Main(bool flag) returns bool { Object value; return flag && (value > 0); }");
         flow_require(parsed.succeeded(), "B13A03 source should parse");
         const auto result = analyze_control_flow(parsed.unit);
         flow_require(has_flow_code(result, "XFLOW0001"),
@@ -357,7 +362,7 @@ void run_control_flow_tests(int& passed, int& failed) {
 
     flow_case("B13A04_dynamic_or_rhs_read_remains_conditional", [&] {
         const auto parsed = parse_source(
-            "function Main(bool flag) returns bool { int value; return flag || (value > 0); }");
+            "function Main(bool flag) returns bool { Object value; return flag || (value > 0); }");
         flow_require(parsed.succeeded(), "B13A04 source should parse");
         const auto result = analyze_control_flow(parsed.unit);
         flow_require(has_flow_code(result, "XFLOW0001"),

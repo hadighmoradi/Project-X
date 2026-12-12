@@ -4,8 +4,11 @@
 #pragma once
 
 #include "xfrontend/diagnostic.hpp"
+#include "xfrontend/numeric_types.hpp"
 
+#include <optional>
 #include <string>
+#include <cstdint>
 
 namespace xfrontend {
 
@@ -16,6 +19,7 @@ enum class TokenKind {
     IntegerLiteral,
     FloatingLiteral,
     StringLiteral,
+    CharacterLiteral,
 
     LeftParen,
     RightParen,
@@ -34,6 +38,8 @@ struct Token {
     TokenKind kind = TokenKind::EndOfFile;
     std::string lexeme;
     SourceSpan span;
+    std::optional<NumericLiteralInfo> numeric_literal;
+    std::optional<std::uint32_t> character_value;
 };
 
 const char* token_kind_name(TokenKind kind) noexcept;

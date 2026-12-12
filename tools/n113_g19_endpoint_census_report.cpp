@@ -1,7 +1,7 @@
 // SPDX-FileCopyrightText: 2026 Hector Moradi
 // SPDX-License-Identifier: GPL-3.0-or-later
 
-﻿#include "xfrontend/native_program_pipeline.hpp"
+#include "xfrontend/native_program_pipeline.hpp"
 #include "xfrontend/parser.hpp"
 
 #include <cstdint>

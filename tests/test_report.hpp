@@ -265,6 +265,21 @@ inline void write_reports(const std::string& directory, int passed, int failed) 
     const int unique_ids = static_cast<int>(unique_names.size());
     const int duplicate_ids = executed - unique_ids;
 
+    // Honest scale metric. Loop-expanded suites register one ID per iteration
+    // (e.g. N78A_frontend_cfg_register_bridge_<n>), so unique_ids overstates
+    // the number of distinct scenarios by orders of magnitude. Stripping a
+    // trailing iteration suffix recovers the distinct base scenarios. The two
+    // numbers must always be reported together; neither replaces the other.
+    std::set<std::string> distinct_bases;
+    for (const auto& item : records()) {
+        std::string base = item.name;
+        std::size_t end = base.size();
+        while (end > 0U && base[end - 1U] >= '0' && base[end - 1U] <= '9') --end;
+        if (end < base.size() && end > 0U && base[end - 1U] == '_') base.erase(end - 1U);
+        distinct_bases.insert(base);
+    }
+    const int distinct_scenarios = static_cast<int>(distinct_bases.size());
+
     std::ofstream json(json_path, std::ios::binary | std::ios::trunc);
     if (!json) throw std::runtime_error("Cannot write JSON test report: " + json_path.string());
     {
@@ -286,7 +301,8 @@ inline void write_reports(const std::string& directory, int passed, int failed) 
              << "    \"project_inventory_total\": " << project_inventory_total << ",\n"
              << "    \"project_not_run\": " << project_not_run << ",\n"
              << "    \"unique_ids\": " << unique_ids << ",\n"
-             << "    \"duplicate_ids\": " << duplicate_ids << "\n"
+             << "    \"duplicate_ids\": " << duplicate_ids << ",\n"
+             << "    \"distinct_scenarios\": " << distinct_scenarios << "\n"
              << "  },\n"
              << "  \"summary\": {\n"
              << "    \"passed\": " << passed << ",\n"
@@ -347,7 +363,8 @@ inline void write_reports(const std::string& directory, int passed, int failed) 
              << "Project regression inventory: " << project_inventory_total << "\n"
              << "Project tests not run in this pass: " << project_not_run << "\n"
              << "Unique IDs: " << unique_ids << "\n"
-             << "Duplicate IDs: " << duplicate_ids << "\n\n"
+             << "Duplicate IDs: " << duplicate_ids << "\n"
+             << "Distinct scenarios (iteration suffix stripped): " << distinct_scenarios << "\n\n"
              << "Category summary (executed tests only):\n";
         for (const auto& item : category_passed) {
             const int count_failed = category_failed[item.first];

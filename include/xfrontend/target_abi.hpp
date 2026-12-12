@@ -6,7 +6,9 @@
 #include "xfrontend/drop_abi.hpp"
 
 #include <cstddef>
+#include <optional>
 #include <string>
+#include <string_view>
 #include <vector>
 
 namespace xfrontend {
@@ -119,6 +121,11 @@ TargetAbiDescriptor make_win64_target();
 TargetAbiDescriptor make_aapcs64_target();
 bool validate_target_abi_descriptor(const TargetAbiDescriptor& descriptor,
                                    std::string* reason = nullptr);
+// Builds a physical scalar layout from the canonical language type model.
+// This adapter is target-aware; it does not invent an ABI representation for
+// aggregates or managed strings.
+std::optional<AbiTypeLayout> make_builtin_scalar_abi_layout(
+    std::string_view type_name, const TargetAbiDescriptor& descriptor);
 
 // Classifies a general function-call argument list, including hidden sret pointers.
 // This is a physical argument-placement model, not a machine-code emitter.
