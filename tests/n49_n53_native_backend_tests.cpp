@@ -234,14 +234,15 @@ void test_n51_double_arithmetic(std::size_t index) {
 void test_n51_float_and_conversion(std::size_t index) {
     const auto unit = parse_unit(
         "module Float32; public function Main() returns float {\n"
-        "float left = 1.25; float right = 2.5; float result = left + right;\n"
+        "float left = 1.25f32; float right = 2.5f32; float result = left + right;\n"
         "return result; }\n");
     X64CodegenOptions options;
     options.object_id = "n51-float-" + std::to_string(index);
     const auto compiled = compile_x64_coff_object(unit, options);
     require(compiled.succeeded(), "float32 expression code generation failed");
     const auto& code = compiled.native_object.object_file.sections.front().contents;
-    require(has_sequence(code, {0xF2U, 0x0FU, 0x5AU, 0xC0U}), "double-to-single conversion was not emitted");
+    require(!has_sequence(code, {0xF2U, 0x0FU, 0x5AU}),
+            "unsuffixed double literals must not be silently narrowed to float32");
     require(has_sequence(code, {0xF3U, 0x0FU, 0x58U, 0xC1U}), "SSE float add instruction was not emitted");
 }
 
@@ -275,7 +276,7 @@ void test_n51_reject_stack_arguments(std::size_t index) {
 void test_n51_mixed_fp_abi(std::size_t index) {
     const auto unit = parse_unit(
         "module MixedFP; private function Mix(double a, float b) returns double { return a + b; } "
-        "public function Main() returns int { double value = Mix(1, 2.5); if (value >= 3.5) { return 42; } else { return " +
+        "public function Main() returns int { double value = Mix(1, 2.5f32); if (value >= 3.5) { return 42; } else { return " +
         std::to_string(1U + (index % 2U)) + "; } }");
     const auto compiled = compile_x64_coff_object(unit,
         X64CodegenOptions{"n51-mixed-fp-" + std::to_string(index), make_coff_x86_64_object_target(), {}});

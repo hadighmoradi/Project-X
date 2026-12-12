@@ -37,6 +37,7 @@ bool is_prefix_operator(const Token& token) {
 bool begins_expression(const Token& token) {
     if (token.kind == TokenKind::Identifier || token.kind == TokenKind::IntegerLiteral ||
         token.kind == TokenKind::FloatingLiteral || token.kind == TokenKind::StringLiteral ||
+        token.kind == TokenKind::CharacterLiteral ||
         token.kind == TokenKind::LeftParen || token.kind == TokenKind::LeftBracket) {
         return true;
     }
@@ -769,12 +770,14 @@ std::unique_ptr<Expression> Parser::parse_prefix_expression() {
 
 std::unique_ptr<Expression> Parser::parse_primary_expression() {
     if (peek().kind == TokenKind::IntegerLiteral || peek().kind == TokenKind::FloatingLiteral ||
-        peek().kind == TokenKind::StringLiteral) {
+        peek().kind == TokenKind::StringLiteral || peek().kind == TokenKind::CharacterLiteral) {
         const Token value = advance();
         auto expression = std::make_unique<Expression>();
         expression->kind = ExprKind::Literal;
         expression->text = value.lexeme;
         expression->span = value.span;
+        expression->numeric_literal = value.numeric_literal;
+        expression->character_value = value.character_value;
         return expression;
     }
     if (peek().kind == TokenKind::Identifier || check_keyword("true") ||

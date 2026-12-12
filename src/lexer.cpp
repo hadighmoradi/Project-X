@@ -99,6 +99,7 @@ const char* token_kind_name(TokenKind kind) noexcept {
     case TokenKind::IntegerLiteral: return "IntegerLiteral";
     case TokenKind::FloatingLiteral: return "FloatingLiteral";
     case TokenKind::StringLiteral: return "StringLiteral";
+    case TokenKind::CharacterLiteral: return "CharacterLiteral";
     case TokenKind::LeftParen: return "LeftParen";
     case TokenKind::RightParen: return "RightParen";
     case TokenKind::LeftBrace: return "LeftBrace";
@@ -137,13 +138,15 @@ LexResult Lexer::run() {
             lex_number();
         } else if (value == static_cast<std::uint32_t>('"')) {
             lex_string();
+        } else if (value == static_cast<std::uint32_t>('\'')) {
+            lex_character();
         } else {
             lex_operator_or_punctuation();
         }
     }
 
     const SourcePosition end = position_;
-    result_.tokens.push_back(Token{TokenKind::EndOfFile, std::string(), {end, end, source_id_}});
+    result_.tokens.push_back(Token{TokenKind::EndOfFile, std::string(), {end, end, source_id_}, std::nullopt, std::nullopt});
     return std::move(result_);
 }
 
@@ -232,47 +235,215 @@ void Lexer::lex_identifier_or_keyword() {
 
 void Lexer::lex_number() {
     const SourcePosition start = position_;
-    while (!at_end() && is_ascii_digit(peek_code_point())) {
-        advance();
-    }
-
+    NumericLiteralInfo literal;
     bool is_floating = false;
-    if (!at_end() && peek_code_point() == static_cast<std::uint32_t>('.') &&
-        offset_ + 1 < source_.size() &&
-        source_[offset_ + 1] >= '0' && source_[offset_ + 1] <= '9' &&
-        !(offset_ + 1 < source_.size() && source_[offset_ + 1] == '.')) {
-        is_floating = true;
-        advance();
-        while (!at_end() && is_ascii_digit(peek_code_point())) {
+    bool separators_valid = true;
+    std::uint8_t radix = 10U;
+    std::size_t digits_begin = start.byte_offset;
+
+    const auto digit_value = [](std::uint32_t value) -> int {
+        if (value >= static_cast<std::uint32_t>('0') && value <= static_cast<std::uint32_t>('9')) {
+            return static_cast<int>(value - static_cast<std::uint32_t>('0'));
+        }
+        if (value >= static_cast<std::uint32_t>('a') && value <= static_cast<std::uint32_t>('f')) {
+            return static_cast<int>(value - static_cast<std::uint32_t>('a')) + 10;
+        }
+        if (value >= static_cast<std::uint32_t>('A') && value <= static_cast<std::uint32_t>('F')) {
+            return static_cast<int>(value - static_cast<std::uint32_t>('A')) + 10;
+        }
+        return -1;
+    };
+    const auto valid_digit = [&](std::uint32_t value, std::uint8_t base) {
+        const int digit = digit_value(value);
+        return digit >= 0 && digit < static_cast<int>(base);
+    };
+    const auto scan_digits = [&](std::uint8_t base, bool& saw_digit) {
+        bool previous_was_digit = false;
+        while (!at_end()) {
+            const std::uint32_t value = peek_code_point();
+            if (valid_digit(value, base)) {
+                advance();
+                saw_digit = true;
+                previous_was_digit = true;
+                continue;
+            }
+            if (value == static_cast<std::uint32_t>('_')) {
+                const bool between_digits = previous_was_digit &&
+                    valid_digit(peek_code_point(1U), base);
+                if (!between_digits) separators_valid = false;
+                advance();
+                previous_was_digit = false;
+                continue;
+            }
+            break;
+        }
+    };
+
+    // Radix-prefixed integers. The prefix is part of the lexeme but not part
+    // of the digit payload used to calculate magnitude.
+    if (peek_code_point() == static_cast<std::uint32_t>('0') &&
+        offset_ + 1U < source_.size()) {
+        const char prefix = source_[offset_ + 1U];
+        if (prefix == 'x' || prefix == 'X' || prefix == 'b' || prefix == 'B' ||
+            prefix == 'o' || prefix == 'O') {
+            radix = (prefix == 'x' || prefix == 'X') ? 16U
+                : (prefix == 'b' || prefix == 'B') ? 2U : 8U;
             advance();
+            advance();
+            digits_begin = position_.byte_offset;
+            bool saw_digit = false;
+            scan_digits(radix, saw_digit);
+            if (!saw_digit) {
+                add_diagnostic("XLEX0005", "Radix prefix must be followed by at least one valid digit",
+                               start, position_);
+            }
+            if (!at_end() && is_ascii_digit(peek_code_point()) &&
+                !valid_digit(peek_code_point(), radix)) {
+                while (!at_end() && is_ascii_digit(peek_code_point())) advance();
+                add_diagnostic("XLEX0009", "Digit is not valid for the literal radix", start, position_);
+            }
         }
     }
 
-    if (!at_end() && (peek_code_point() == static_cast<std::uint32_t>('e') ||
-                      peek_code_point() == static_cast<std::uint32_t>('E'))) {
-        const std::size_t exponent_offset = offset_;
-        advance();
-        if (!at_end() && (peek_code_point() == static_cast<std::uint32_t>('+') ||
-                          peek_code_point() == static_cast<std::uint32_t>('-'))) {
-            advance();
-        }
-        if (!at_end() && is_ascii_digit(peek_code_point())) {
+    const bool has_radix_prefix = radix != 10U;
+    if (!has_radix_prefix) {
+        bool saw_digit = false;
+        scan_digits(10U, saw_digit);
+        if (!at_end() && peek_code_point() == static_cast<std::uint32_t>('.') &&
+            offset_ + 1U < source_.size() && source_[offset_ + 1U] >= '0' &&
+            source_[offset_ + 1U] <= '9' &&
+            !(offset_ + 1U < source_.size() && source_[offset_ + 1U] == '.')) {
             is_floating = true;
-            while (!at_end() && is_ascii_digit(peek_code_point())) {
+            literal.has_fraction = true;
+            advance();
+            bool fraction_digit = false;
+            scan_digits(10U, fraction_digit);
+        }
+        if (!at_end() && (peek_code_point() == static_cast<std::uint32_t>('e') ||
+                          peek_code_point() == static_cast<std::uint32_t>('E'))) {
+            const std::size_t exponent_offset = offset_;
+            const SourcePosition exponent_position = position_;
+            advance();
+            if (!at_end() && (peek_code_point() == static_cast<std::uint32_t>('+') ||
+                              peek_code_point() == static_cast<std::uint32_t>('-'))) {
                 advance();
             }
-        } else {
-            // A malformed exponent is left for the parser as separate tokens.
-            offset_ = exponent_offset;
-            position_.byte_offset = exponent_offset;
-            // Restore the character column from the number's byte/code-point length.
-            position_.column = start.column + static_cast<std::uint32_t>(exponent_offset - start.byte_offset);
+            bool exponent_digit = false;
+            scan_digits(10U, exponent_digit);
+            if (exponent_digit) {
+                is_floating = true;
+                literal.has_exponent = true;
+            } else {
+                // Preserve the old recovery rule: leave malformed exponent text
+                // for the normal identifier/operator parser instead of consuming it.
+                offset_ = exponent_offset;
+                position_ = exponent_position;
+            }
         }
     }
 
-    emit(is_floating ? TokenKind::FloatingLiteral : TokenKind::IntegerLiteral, start);
-}
+    const std::size_t numeric_core_end = position_.byte_offset;
+    std::string suffix;
+    if (!at_end() && is_ascii_alpha(peek_code_point())) {
+        const std::uint32_t first = peek_code_point();
+        const std::uint32_t second = peek_code_point(1U);
+        // Preserve the established number-then-identifier rule (for example,
+        // `12abc`) unless the spelling is clearly trying to use a numeric suffix.
+        const bool suffix_candidate =
+            ((first == static_cast<std::uint32_t>('i') ||
+              first == static_cast<std::uint32_t>('I') ||
+              first == static_cast<std::uint32_t>('u') ||
+              first == static_cast<std::uint32_t>('U') ||
+              first == static_cast<std::uint32_t>('f') ||
+              first == static_cast<std::uint32_t>('F')) && is_ascii_digit(second));
+        if (suffix_candidate) {
+            const std::size_t suffix_begin = offset_;
+            while (!at_end() && (is_ascii_alpha(peek_code_point()) || is_ascii_digit(peek_code_point()))) {
+                advance();
+            }
+            suffix = source_.substr(suffix_begin, offset_ - suffix_begin);
+        }
+    }
 
+    const auto lower_suffix = [](std::string value) {
+        for (char& character : value) {
+            const unsigned char byte = static_cast<unsigned char>(character);
+            if (byte >= static_cast<unsigned char>('A') && byte <= static_cast<unsigned char>('Z')) {
+                character = static_cast<char>(byte - static_cast<unsigned char>('A') +
+                                              static_cast<unsigned char>('a'));
+            }
+        }
+        return value;
+    };
+    const std::string normalized_suffix = lower_suffix(suffix);
+    if (normalized_suffix == "f32" || normalized_suffix == "f64") {
+        is_floating = true;
+    }
+    const auto integer_suffix = [&]() -> NumericLiteralSuffix {
+        if (normalized_suffix == "i8") return NumericLiteralSuffix::I8;
+        if (normalized_suffix == "i16") return NumericLiteralSuffix::I16;
+        if (normalized_suffix == "i32") return NumericLiteralSuffix::I32;
+        if (normalized_suffix == "i64") return NumericLiteralSuffix::I64;
+        if (normalized_suffix == "u8") return NumericLiteralSuffix::U8;
+        if (normalized_suffix == "u16") return NumericLiteralSuffix::U16;
+        if (normalized_suffix == "u32") return NumericLiteralSuffix::U32;
+        if (normalized_suffix == "u64") return NumericLiteralSuffix::U64;
+        return NumericLiteralSuffix::None;
+    };
+    if (is_floating) {
+        literal.kind = NumericLiteralKind::Floating;
+        if (normalized_suffix.empty()) literal.suffix = NumericLiteralSuffix::None;
+        else if (normalized_suffix == "f32") literal.suffix = NumericLiteralSuffix::F32;
+        else if (normalized_suffix == "f64") literal.suffix = NumericLiteralSuffix::F64;
+        else add_diagnostic("XLEX0006", "Floating literal suffix must be f32 or f64",
+                            start, position_);
+    } else {
+        literal.kind = NumericLiteralKind::Integer;
+        literal.suffix = integer_suffix();
+        if (!normalized_suffix.empty() && literal.suffix == NumericLiteralSuffix::None) {
+            add_diagnostic("XLEX0007", "Integer literal suffix must be i8/i16/i32/i64/u8/u16/u32/u64",
+                            start, position_);
+        }
+    }
+
+    if (is_floating && (literal.suffix == NumericLiteralSuffix::I8 ||
+        literal.suffix == NumericLiteralSuffix::I16 || literal.suffix == NumericLiteralSuffix::I32 ||
+        literal.suffix == NumericLiteralSuffix::I64 || literal.suffix == NumericLiteralSuffix::U8 ||
+        literal.suffix == NumericLiteralSuffix::U16 || literal.suffix == NumericLiteralSuffix::U32 ||
+        literal.suffix == NumericLiteralSuffix::U64)) {
+        add_diagnostic("XLEX0006", "Floating literal cannot use an integer suffix", start, position_);
+    }
+    literal.radix = radix;
+    literal.separators_valid = separators_valid;
+    literal.spelling = source_.substr(start.byte_offset, position_.byte_offset - start.byte_offset);
+
+    if (!separators_valid) {
+        add_diagnostic("XLEX0008", "Underscores are allowed only between digits", start, position_);
+    }
+
+    if (!is_floating) {
+        std::uint64_t magnitude = 0U;
+        for (std::size_t index = digits_begin; index < numeric_core_end; ++index) {
+            const char character = source_[index];
+            if (character == '_') continue;
+            const int digit = digit_value(static_cast<unsigned char>(character));
+            if (digit < 0 || digit >= static_cast<int>(radix)) {
+                literal.integer_magnitude_overflow = true;
+                break;
+            }
+            const std::uint64_t value = static_cast<std::uint64_t>(digit);
+            if (magnitude > (UINT64_MAX - value) / radix) {
+                literal.integer_magnitude_overflow = true;
+                break;
+            }
+            magnitude = magnitude * radix + value;
+        }
+        literal.integer_magnitude = magnitude;
+    }
+
+    emit(is_floating ? TokenKind::FloatingLiteral : TokenKind::IntegerLiteral,
+         start, std::move(literal));
+}
 void Lexer::lex_string() {
     const SourcePosition start = position_;
     advance(); // Opening quote.
@@ -304,6 +475,76 @@ void Lexer::lex_string() {
         add_diagnostic("XLEX0003", "Unterminated string literal", start, position_);
     }
     emit(TokenKind::StringLiteral, start);
+}
+
+void Lexer::lex_character() {
+    const SourcePosition start = position_;
+    advance(); // Opening apostrophe.
+    std::optional<std::uint32_t> scalar;
+    bool valid_escape = true;
+
+    if (at_end() || peek_code_point() == static_cast<std::uint32_t>('\'')) {
+        add_diagnostic("XLEX0010", "Character literal must contain exactly one Unicode scalar value",
+                       start, position_);
+    } else if (is_line_break(peek_code_point())) {
+        add_diagnostic("XLEX0011", "Line break is not allowed inside a character literal",
+                       start, position_);
+    } else if (peek_code_point() == static_cast<std::uint32_t>('\\')) {
+        advance();
+        if (at_end() || is_line_break(peek_code_point())) {
+            valid_escape = false;
+        } else {
+            const std::uint32_t escaped = advance();
+            switch (escaped) {
+            case '\\': scalar = static_cast<std::uint32_t>('\\'); break;
+            case '\'': scalar = static_cast<std::uint32_t>('\''); break;
+            case '"': scalar = static_cast<std::uint32_t>('"'); break;
+            case 'n': scalar = static_cast<std::uint32_t>('\n'); break;
+            case 'r': scalar = static_cast<std::uint32_t>('\r'); break;
+            case 't': scalar = static_cast<std::uint32_t>('\t'); break;
+            case '0': scalar = 0U; break;
+            default: valid_escape = false; break;
+            }
+        }
+    } else {
+        const DecodedCodePoint decoded = decode_utf8(source_, offset_);
+        if (decoded.valid && decoded.value <= 0x10FFFFU &&
+            !(decoded.value >= 0xD800U && decoded.value <= 0xDFFFU)) {
+            scalar = advance();
+        } else {
+            advance();
+        }
+    }
+
+    if (!valid_escape) {
+        add_diagnostic("XLEX0012", "Unsupported or incomplete character escape", start, position_);
+    }
+
+    bool terminated = false;
+    if (!at_end() && peek_code_point() == static_cast<std::uint32_t>('\'')) {
+        advance();
+        terminated = true;
+    } else if (!at_end() && !is_line_break(peek_code_point())) {
+        // Consume any extra scalars so one malformed character token produces
+        // one clear arity diagnostic rather than a cascade of punctuation errors.
+        while (!at_end() && !is_line_break(peek_code_point()) &&
+               peek_code_point() != static_cast<std::uint32_t>('\'')) {
+            advance();
+        }
+        if (!at_end() && peek_code_point() == static_cast<std::uint32_t>('\'')) {
+            advance();
+            terminated = true;
+        }
+        scalar.reset();
+        add_diagnostic("XLEX0010", "Character literal must contain exactly one Unicode scalar value",
+                       start, position_);
+    }
+
+    if (!terminated) {
+        add_diagnostic("XLEX0013", "Unterminated character literal", start, position_);
+        scalar.reset();
+    }
+    emit(TokenKind::CharacterLiteral, start, std::nullopt, scalar);
 }
 
 void Lexer::lex_operator_or_punctuation() {
@@ -362,10 +603,13 @@ void Lexer::lex_operator_or_punctuation() {
     }
 }
 
-void Lexer::emit(TokenKind kind, const SourcePosition& start) {
+void Lexer::emit(TokenKind kind, const SourcePosition& start,
+                  std::optional<NumericLiteralInfo> numeric_literal,
+                  std::optional<std::uint32_t> character_value) {
     const std::size_t begin = start.byte_offset;
     const std::size_t length = position_.byte_offset - begin;
-    result_.tokens.push_back(Token{kind, source_.substr(begin, length), {start, position_, source_id_}});
+    result_.tokens.push_back(Token{kind, source_.substr(begin, length),
+                                   {start, position_, source_id_}, std::move(numeric_literal), character_value});
 }
 
 void Lexer::add_diagnostic(const char* code, const char* message,

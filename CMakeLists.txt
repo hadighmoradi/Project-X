@@ -9,7 +9,17 @@ set(CMAKE_CXX_STANDARD_REQUIRED ON)
 set(CMAKE_CXX_EXTENSIONS OFF)
 
 # Update this cumulative count whenever a milestone adds regression cases.
-set(XFRONTEND_TEST_INVENTORY_TOTAL 175996)
+set(XFRONTEND_TEST_INVENTORY_TOTAL 176027)
+
+# Language-level type identity and numeric rules are kept in a dependency-light
+# library so compiler front-end layers can consume one shared contract.
+add_library(xfrontend_numeric_types STATIC src/numeric_types.cpp)
+target_include_directories(xfrontend_numeric_types PUBLIC include)
+if(MSVC)
+    target_compile_options(xfrontend_numeric_types PRIVATE /W4 /WX /utf-8 /permissive-)
+else()
+    target_compile_options(xfrontend_numeric_types PRIVATE -Wall -Wextra -Wpedantic -Werror)
+endif()
 
 add_library(xfrontend
     src/source_manager.cpp
@@ -48,6 +58,7 @@ add_library(xfrontend
     src/pe64_pdb.cpp
 )
 target_include_directories(xfrontend PUBLIC include)
+target_link_libraries(xfrontend PUBLIC xfrontend_numeric_types)
 
 if(MSVC)
     target_compile_options(xfrontend PRIVATE /W4 /WX /utf-8 /permissive-)
@@ -55,9 +66,22 @@ else()
     target_compile_options(xfrontend PRIVATE -Wall -Wextra -Wpedantic -Werror)
 endif()
 
-add_executable(xfrontend_tests tests/test_main.cpp tests/lexer_tests.cpp tests/parser_tests.cpp tests/source_manager_tests.cpp tests/semantic_tests.cpp tests/module_tests.cpp tests/control_flow_tests.cpp tests/reachability_tests.cpp tests/lifetime_tests.cpp tests/ownership_matrix_tests.cpp tests/ownership_semantics_tests.cpp tests/ownership_flow_tests.cpp tests/ownership_deep_matrix_tests.cpp tests/ownership_acceptance_matrix_tests.cpp tests/ownership_lowering_tests.cpp tests/drop_contract_tests.cpp tests/drop_abi_tests.cpp tests/target_abi_tests.cpp tests/native_symbol_tests.cpp tests/object_file_tests.cpp tests/binary_object_tests.cpp tests/linker_tests.cpp tests/executable_image_tests.cpp tests/elf64_shared_object_tests.cpp tests/elf64_dynamic_import_tests.cpp tests/elf64_plt_tests.cpp tests/pe64_image_tests.cpp tests/archive_linker_adapter_tests.cpp tests/coff_import_library_tests.cpp tests/pe64_exports_tests.cpp tests/pe64_dll_tests.cpp tests/pe64_dll_relocation_tests.cpp tests/pe64_dll_import_tests.cpp tests/pe64_dll_tls_tests.cpp tests/pe64_dll_unwind_tests.cpp tests/pe64_n39_n43_tests.cpp tests/pe64_n44_tests.cpp tests/pe64_n45_tests.cpp tests/linker_dce_tests.cpp tests/native_object_emitter_tests.cpp tests/x64_codegen_tests.cpp tests/n49_n53_native_backend_tests.cpp tests/n54_register_codegen_tests.cpp tests/n55_n59_backend_optimization_tests.cpp tests/n60_n65_register_allocation_tests.cpp tests/n66_n71_register_analysis_tests.cpp tests/n72_n77_register_codegen_tests.cpp tests/n78_n83_cfg_phi_unwind_tests.cpp tests/n84_n89_multiblock_codegen_tests.cpp tests/n90_n95_machine_home_codegen_tests.cpp tests/n96_n101_persistent_register_codegen_tests.cpp tests/n102_n107_allocator_hardening_tests.cpp tests/n115_typed_conditional_expression_tests.cpp)
+add_executable(xfrontend_tests tests/test_main.cpp tests/lexer_tests.cpp tests/parser_tests.cpp tests/source_manager_tests.cpp tests/semantic_tests.cpp tests/module_tests.cpp tests/control_flow_tests.cpp tests/reachability_tests.cpp tests/lifetime_tests.cpp tests/ownership_matrix_tests.cpp tests/ownership_semantics_tests.cpp tests/ownership_flow_tests.cpp tests/ownership_deep_matrix_tests.cpp tests/ownership_acceptance_matrix_tests.cpp tests/ownership_lowering_tests.cpp tests/drop_contract_tests.cpp tests/drop_abi_tests.cpp tests/target_abi_tests.cpp tests/native_symbol_tests.cpp tests/object_file_tests.cpp tests/binary_object_tests.cpp tests/linker_tests.cpp tests/executable_image_tests.cpp tests/elf64_shared_object_tests.cpp tests/elf64_dynamic_import_tests.cpp tests/elf64_plt_tests.cpp tests/pe64_image_tests.cpp tests/archive_linker_adapter_tests.cpp tests/coff_import_library_tests.cpp tests/pe64_exports_tests.cpp tests/pe64_dll_tests.cpp tests/pe64_dll_relocation_tests.cpp tests/pe64_dll_import_tests.cpp tests/pe64_dll_tls_tests.cpp tests/pe64_dll_unwind_tests.cpp tests/pe64_n39_n43_tests.cpp tests/pe64_n44_tests.cpp tests/pe64_n45_tests.cpp tests/linker_dce_tests.cpp tests/native_object_emitter_tests.cpp tests/x64_codegen_tests.cpp tests/n49_n53_native_backend_tests.cpp tests/n54_register_codegen_tests.cpp tests/n55_n59_backend_optimization_tests.cpp tests/n60_n65_register_allocation_tests.cpp tests/n66_n71_register_analysis_tests.cpp tests/n72_n77_register_codegen_tests.cpp tests/n78_n83_cfg_phi_unwind_tests.cpp tests/n84_n89_multiblock_codegen_tests.cpp tests/n90_n95_machine_home_codegen_tests.cpp tests/n96_n101_persistent_register_codegen_tests.cpp tests/n102_n107_allocator_hardening_tests.cpp tests/n108_flow_emitter_anchor_tests.cpp tests/n109a_cfg_edge_anchor_tests.cpp tests/n109b_n110a_machine_transfer_tests.cpp tests/n111_machine_location_plan_tests.cpp tests/n112_flow_segment_plan_tests.cpp tests/n113_flow_spill_reload_resolution_tests.cpp tests/n114_b13b_expression_branch_anchor_tests.cpp tests/n115_typed_conditional_expression_tests.cpp)
 target_link_libraries(xfrontend_tests PRIVATE xfrontend)
 target_compile_definitions(xfrontend_tests PRIVATE XFRONTEND_TEST_INVENTORY_TOTAL=${XFRONTEND_TEST_INVENTORY_TOTAL})
+
+# D-NUM Type Model foundation suite. This focused suite is intentionally kept
+# separate from the accepted cumulative regression inventory until its IDs
+# are reviewed for integration into the consolidated runner.
+add_executable(xfrontend_tests_numeric_types
+    tests/numeric_types_suite_main.cpp
+    tests/numeric_types_tests.cpp)
+target_link_libraries(xfrontend_tests_numeric_types PRIVATE xfrontend_numeric_types)
+if(MSVC)
+    target_compile_options(xfrontend_tests_numeric_types PRIVATE /W4 /WX /utf-8 /permissive-)
+else()
+    target_compile_options(xfrontend_tests_numeric_types PRIVATE -Wall -Wextra -Wpedantic -Werror)
+endif()
 
 function(add_xfrontend_suite_target target_name suite_define)
     add_executable(${target_name} tests/suite_main.cpp ${ARGN})
@@ -353,6 +377,44 @@ endif()
 
 enable_testing()
 add_test(NAME xfrontend_tests COMMAND xfrontend_tests)
+add_test(NAME xfrontend_tests_numeric_types COMMAND xfrontend_tests_numeric_types)
+add_test(NAME xfrontend_tests_numeric_semantics COMMAND xfrontend_tests_numeric_semantics)
+add_test(NAME xfrontend_tests_numeric_legacy_frontend COMMAND xfrontend_tests_numeric_legacy_frontend)
+
+# Focused adapter tests from language-level builtin scalar types to target ABI layouts.
+add_executable(xfrontend_tests_numeric_abi tests/numeric_abi_tests.cpp)
+target_link_libraries(xfrontend_tests_numeric_abi PRIVATE xfrontend)
+if(MSVC)
+    target_compile_options(xfrontend_tests_numeric_abi PRIVATE /W4 /WX /utf-8 /permissive-)
+else()
+    target_compile_options(xfrontend_tests_numeric_abi PRIVATE -Wall -Wextra -Wpedantic -Werror)
+endif()
+add_test(NAME xfrontend_tests_numeric_abi COMMAND xfrontend_tests_numeric_abi)
+
+# Focused run of the established Semantic and Module Resolver test inventories.
+# This target lets numeric semantics changes be checked without rerunning the
+# accepted whole-project regression inventory.
+add_executable(xfrontend_tests_numeric_legacy_frontend
+    tests/numeric_legacy_frontend_suite_main.cpp
+    tests/semantic_tests.cpp
+    tests/module_tests.cpp)
+target_link_libraries(xfrontend_tests_numeric_legacy_frontend PRIVATE xfrontend)
+if(MSVC)
+    target_compile_options(xfrontend_tests_numeric_legacy_frontend PRIVATE /W4 /WX /utf-8 /permissive-)
+else()
+    target_compile_options(xfrontend_tests_numeric_legacy_frontend PRIVATE -Wall -Wextra -Wpedantic -Werror)
+endif()
+
+# Focused Semantic/Module Resolver integration suite for shared numeric rules.
+add_executable(xfrontend_tests_numeric_semantics
+    tests/numeric_semantic_suite_main.cpp
+    tests/numeric_semantic_tests.cpp)
+target_link_libraries(xfrontend_tests_numeric_semantics PRIVATE xfrontend)
+if(MSVC)
+    target_compile_options(xfrontend_tests_numeric_semantics PRIVATE /W4 /WX /utf-8 /permissive-)
+else()
+    target_compile_options(xfrontend_tests_numeric_semantics PRIVATE -Wall -Wextra -Wpedantic -Werror)
+endif()
 
 add_executable(emit_elf64_shared_smoke tools/emit_elf64_shared_smoke.cpp)
 target_link_libraries(emit_elf64_shared_smoke PRIVATE xfrontend)
@@ -449,4 +511,15 @@ if(MSVC)
     target_compile_options(emit_pe64_n44_smoke PRIVATE /W4 /WX /utf-8 /permissive-)
 else()
     target_compile_options(emit_pe64_n44_smoke PRIVATE -Wall -Wextra -Wpedantic -Werror)
+endif()
+
+# xc: user-facing compiler driver. Turns .src files into a PE32+ executable via
+# the direct AMD64 backend and the platform linker. This is the only target that
+# takes arbitrary user source from the command line.
+add_executable(xc tools/xc.cpp)
+target_link_libraries(xc PRIVATE xfrontend)
+if(MSVC)
+    target_compile_options(xc PRIVATE /W4 /WX /utf-8 /permissive-)
+else()
+    target_compile_options(xc PRIVATE -Wall -Wextra -Wpedantic -Werror)
 endif()

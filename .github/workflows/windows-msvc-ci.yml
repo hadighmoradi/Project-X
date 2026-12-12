@@ -135,6 +135,11 @@ jobs:
         run: |
           $targets = @(
             "xfrontend_tests",
+            "xfrontend_tests_numeric_types",
+            "xfrontend_tests_numeric_semantics",
+            "xfrontend_tests_numeric_legacy_frontend",
+            "xfrontend_tests_numeric_abi",
+            "xc",
             "xfrontend_tests_n102_n107",
             "xfrontend_tests_n108",
             "xfrontend_tests_n109a",
