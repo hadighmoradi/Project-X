@@ -3,6 +3,7 @@
 
 #include "xfrontend/control_flow.hpp"
 #include "xfrontend/source_manager.hpp"
+#include "xfrontend/numeric_types.hpp"
 
 #include <algorithm>
 #include <deque>
@@ -34,6 +35,33 @@ bool is_unique_type(const std::string& type_name) {
         return ch == ' ' || ch == '\t' || ch == '\r' || ch == '\n';
     }), type.end());
     return type.rfind("unique[", 0U) == 0U || type.rfind("uniquearray[", 0U) == 0U;
+}
+
+bool has_language_default_value(const std::string& type_name) {
+    std::string type = fold_name(type_name);
+    type.erase(std::remove_if(type.begin(), type.end(), [](unsigned char ch) {
+        return ch == ' ' || ch == '\t' || ch == '\r' || ch == '\n';
+    }), type.end());
+
+    if (resolve_builtin_type(type).has_value()) return true;
+    if (type.rfind("unique[", 0U) == 0U || type.rfind("uniquearray[", 0U) == 0U ||
+        type.rfind("list[", 0U) == 0U || type.rfind("dictionary[", 0U) == 0U ||
+        type.rfind("array[", 0U) == 0U || (type.size() >= 2U && type.substr(type.size() - 2U) == "[]")) {
+        return true;
+    }
+
+    // Raw pointers and the language's borrow/take/copy pointer spellings
+    // have a null default. Opaque nominal names are deliberately not assumed
+    // defaultable here; their declaration/constructor semantics are resolved
+    // by later type-aware stages.
+    std::string_view payload(type);
+    for (const std::string_view prefix : {"borrowmut", "borrow", "take", "copy"}) {
+        if (payload.rfind(prefix, 0U) == 0U) {
+            payload.remove_prefix(prefix.size());
+            break;
+        }
+    }
+    return !payload.empty() && (payload.front() == '*' || payload.back() == '*');
 }
 
 bool is_method_named(const Expression& expression, const char* name,
@@ -552,8 +580,11 @@ private:
             }
             const FlowVariableId id = declare_variable(statement.name, statement.span, false,
                                                        statement.type_name);
+            const bool has_initializer = !statement.expressions.empty() && statement.expressions[0] != nullptr;
+            const bool initialized_by_default = !has_initializer &&
+                has_language_default_value(statement.type_name);
             emit(tail, FlowOperationKind::Declare, id, statement.name, statement.span,
-                 !statement.expressions.empty());
+                 has_initializer || initialized_by_default);
             if (graph_.variables[id].is_unique_owner) {
                 const Expression* initializer = statement.expressions.empty()
                     ? nullptr : statement.expressions[0].get();

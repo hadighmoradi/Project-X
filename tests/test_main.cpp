@@ -56,6 +56,14 @@ void run_n78_n83_cfg_phi_unwind_tests(int& passed, int& failed);
 void run_n84_n89_multiblock_codegen_tests(int& passed, int& failed);
 void run_n90_n95_machine_home_codegen_tests(int& passed, int& failed);
 void run_n96_n101_persistent_register_codegen_tests(int& passed, int& failed);
+void run_n102_n107_allocator_hardening_tests(int& passed, int& failed);
+void run_n108_flow_emitter_anchor_tests(int& passed, int& failed);
+void run_n109a_cfg_edge_anchor_tests(int& passed, int& failed);
+void run_n109b_n110a_machine_transfer_tests(int& passed, int& failed);
+void run_n111_machine_location_plan_tests(int& passed, int& failed);
+void run_n112_flow_segment_plan_tests(int& passed, int& failed);
+void run_n113_flow_spill_reload_resolution_tests(int& passed, int& failed);
+void run_n114_b13b_expression_branch_anchor_tests(int& passed, int& failed);
 void run_n115_typed_conditional_expression_tests(int& passed, int& failed);
 
 int main() {
@@ -112,6 +120,14 @@ int main() {
     run_n84_n89_multiblock_codegen_tests(passed, failed);
     run_n90_n95_machine_home_codegen_tests(passed, failed);
     run_n96_n101_persistent_register_codegen_tests(passed, failed);
+    run_n102_n107_allocator_hardening_tests(passed, failed);
+    run_n108_flow_emitter_anchor_tests(passed, failed);
+    run_n109a_cfg_edge_anchor_tests(passed, failed);
+    run_n109b_n110a_machine_transfer_tests(passed, failed);
+    run_n111_machine_location_plan_tests(passed, failed);
+    run_n112_flow_segment_plan_tests(passed, failed);
+    run_n113_flow_spill_reload_resolution_tests(passed, failed);
+    run_n114_b13b_expression_branch_anchor_tests(passed, failed);
     run_n115_typed_conditional_expression_tests(passed, failed);
 
     const std::string report_dir = xfrontend_test_report::env_or(
