@@ -4,6 +4,7 @@
 #include "xfrontend/x64_codegen.hpp"
 
 #include "xfrontend/semantic.hpp"
+#include "xfrontend/numeric_types.hpp"
 #include "xfrontend/linear_scan_allocator.hpp"
 #include "xfrontend/native_register_analysis.hpp"
 #include "xfrontend/native_cfg_bridge.hpp"
@@ -49,9 +50,46 @@ std::string fold_type(std::string value) {
     return fold_name(std::move(value));
 }
 
-bool is_integer_type(const std::string& value) {
-    const std::string type = fold_type(value);
-    return type == "int" || type == "integer" || type == "i64" || type == "int64" || type == "long";
+bool is_native_integer_type(const std::string& value) {
+    const auto id = resolve_builtin_type(value);
+    return id && (is_integer_type(*id) || *id == BuiltinTypeId::Char);
+}
+
+std::optional<BuiltinTypeDescriptor> native_integer_descriptor(const std::string& value) {
+    const auto id = resolve_builtin_type(value);
+    if (!id || (!is_integer_type(*id) && *id != BuiltinTypeId::Char)) return std::nullopt;
+    return describe_builtin_type(*id, TargetInfo{});
+}
+
+bool is_unsigned_native_integer_type(const std::string& value) {
+    const auto id = resolve_builtin_type(value);
+    return id && (*id == BuiltinTypeId::Char || is_unsigned_integer_type(*id));
+}
+
+std::string native_type_spelling(BuiltinTypeId type) {
+    return std::string(builtin_type_name(type));
+}
+
+bool parse_floating(const std::string& text, double& value);
+bool parse_integer(const std::string& text, std::int64_t& value);
+
+bool parse_numeric_integer(const Expression& expression, std::uint64_t& value) {
+    if (expression.numeric_literal) {
+        const NumericLiteralInfo& literal = *expression.numeric_literal;
+        if (literal.kind != NumericLiteralKind::Integer || literal.integer_magnitude_overflow ||
+            !literal.separators_valid) return false;
+        value = literal.integer_magnitude;
+        return true;
+    }
+    std::int64_t signed_value = 0;
+    if (!parse_integer(expression.text, signed_value) || signed_value < 0) return false;
+    value = static_cast<std::uint64_t>(signed_value);
+    return true;
+}
+
+bool parse_numeric_floating(const Expression& expression, double& value) {
+    if (!expression.numeric_literal) return parse_floating(expression.text, value);
+    return parse_floating_literal_value(*expression.numeric_literal, value);
 }
 
 bool is_boolean_type(const std::string& value) {
@@ -3491,7 +3529,7 @@ private:
             add_diag(*diagnostics_, "XN48C0006A", "non-void N48 function must return a value on every control-flow path", function_.span);
             return false;
         }
-        if (!(is_integer_type(function_.return_type) || is_boolean_type(function_.return_type) ||
+        if (!(is_native_integer_type(function_.return_type) || is_boolean_type(function_.return_type) ||
               is_float_type(function_.return_type) || is_pointer_type(function_.return_type) ||
               fold_type(function_.return_type) == "void")) {
             add_diag(*diagnostics_, "XN49C0006", "native backend supports int64, bool, float, double, pointers and void return types", function_.span);
@@ -3502,7 +3540,7 @@ private:
             return false;
         }
         for (const auto& parameter : function_.parameters) {
-            if (!(is_integer_type(parameter.type_name) || is_boolean_type(parameter.type_name) ||
+            if (!(is_native_integer_type(parameter.type_name) || is_boolean_type(parameter.type_name) ||
                   is_float_type(parameter.type_name) || is_pointer_type(parameter.type_name))) {
                 add_diag(*diagnostics_, "XN49C0008", "native backend parameter type is outside the supported scalar ABI subset", parameter.span);
                 return false;
@@ -3565,6 +3603,37 @@ private:
     void emit_mov_rax_immediate(std::uint64_t value) {
         code_.insert(code_.end(), {0x48U, 0xB8U});
         emit_u64(value);
+    }
+
+    // Integer values are kept in 8-byte homes/registers, but their observable
+    // value is canonicalized to the language width whenever it crosses a
+    // storage or expression boundary. This keeps small/32-bit wrapping stable
+    // without changing the existing frame-slot allocator.
+    void emit_normalize_integer_value(const std::string& type) {
+        const auto info = native_integer_descriptor(type);
+        if (!info) return;
+        switch (info->width_bits) {
+        case 8U:
+            if (info->category == BuiltinTypeCategory::SignedInteger)
+                code_.insert(code_.end(), {0x48U, 0x0FU, 0xBEU, 0xC0U}); // movsx rax,al
+            else
+                code_.insert(code_.end(), {0x0FU, 0xB6U, 0xC0U}); // movzx eax,al
+            break;
+        case 16U:
+            if (info->category == BuiltinTypeCategory::SignedInteger)
+                code_.insert(code_.end(), {0x48U, 0x0FU, 0xBFU, 0xC0U}); // movsx rax,ax
+            else
+                code_.insert(code_.end(), {0x0FU, 0xB7U, 0xC0U}); // movzx eax,ax
+            break;
+        case 32U:
+            if (info->category == BuiltinTypeCategory::SignedInteger)
+                code_.insert(code_.end(), {0x48U, 0x63U, 0xC0U}); // movsxd rax,eax
+            else
+                code_.insert(code_.end(), {0x89U, 0xC0U}); // mov eax,eax (zero-extend)
+            break;
+        default:
+            break; // 64-bit values already occupy the complete GPR.
+        }
     }
 
     std::int32_t local_displacement(std::size_t slot) const {
@@ -3645,11 +3714,17 @@ private:
         const auto found = local_register_locations_.find(slot);
         if (found == local_register_locations_.end()) {
             if (is_float_type(type)) emit_load_xmm0_local(slot, is_single_float_type(type));
-            else emit_load_local(slot);
+            else {
+                emit_load_local(slot);
+                emit_normalize_integer_value(type);
+            }
             return;
         }
         if (is_float_type(type)) emit_move_xmm(0U, found->second.register_index);
-        else emit_move_volatile_register_to_rax(found->second.register_index);
+        else {
+            emit_move_volatile_register_to_rax(found->second.register_index);
+            emit_normalize_integer_value(type);
+        }
         ++stats_.native_persistent_register_reads;
     }
 
@@ -3657,7 +3732,10 @@ private:
         const auto found = local_register_locations_.find(slot);
         if (found == local_register_locations_.end()) return;
         if (is_float_type(type)) emit_move_xmm(found->second.register_index, 0U);
-        else emit_move_rax_to_volatile_register(found->second.register_index);
+        else {
+            emit_normalize_integer_value(type);
+            emit_move_rax_to_volatile_register(found->second.register_index);
+        }
         ++stats_.native_persistent_register_writes;
         // Register-resident, non-address-taken locals use the register as the
         // authoritative home. Avoid emitting a duplicate RBP-relative mirror
@@ -3673,6 +3751,7 @@ private:
             emit_move_xmm(found->second.register_index, 0U);
         } else {
             emit_load_local(slot);
+            emit_normalize_integer_value(type);
             emit_move_rax_to_volatile_register(found->second.register_index);
         }
         ++stats_.native_persistent_register_writes;
@@ -3718,8 +3797,16 @@ private:
 
     std::string expression_type(const Expression& expression) const {
         if (expression.kind == ExprKind::Literal) {
+            if (expression.character_value) return "char";
             if (expression.text == "true" || expression.text == "false" || expression.text == "TRUE" || expression.text == "FALSE") return "bool";
-            return expression.text.find('.') != std::string::npos ? "double" : "int";
+            if (expression.numeric_literal) {
+                const NumericLiteralInfo& literal = *expression.numeric_literal;
+                const auto resolved = literal.kind == NumericLiteralKind::Floating
+                    ? resolve_floating_literal_type(literal)
+                    : resolve_integer_literal_type(literal, false);
+                return resolved ? native_type_spelling(*resolved) : "<unknown>";
+            }
+            return expression.text.find_first_of(".eE") != std::string::npos ? "double" : "int";
         }
         if (expression.kind == ExprKind::Identifier) {
             std::size_t slot = 0U;
@@ -3728,26 +3815,54 @@ private:
         if (expression.kind == ExprKind::Unary && !expression.children.empty()) {
             if (expression.text == "&") return expression_type(*expression.children[0]) + "*";
             if (expression.text == "*") return pointee_type(expression_type(*expression.children[0]));
-            return expression_type(*expression.children[0]);
+            const Expression& operand = *expression.children[0];
+            if (expression.text == "-" && operand.kind == ExprKind::Literal && operand.numeric_literal &&
+                operand.numeric_literal->kind == NumericLiteralKind::Integer &&
+                !operand.numeric_literal->integer_magnitude_overflow && operand.numeric_literal->separators_valid) {
+                const NumericLiteralInfo& literal = *operand.numeric_literal;
+                const auto resolved = resolve_integer_literal_type(literal, true);
+                if (!resolved) return "<unknown>";
+                if (is_signed_integer_type(*resolved) && can_represent_integer_literal(
+                        literal.integer_magnitude, *resolved, TargetInfo{}, true)) {
+                    return native_type_spelling(*resolved);
+                }
+                if (can_represent_integer_literal(literal.integer_magnitude, *resolved, TargetInfo{}, false)) {
+                    const auto result = unary_minus_result_type(*resolved);
+                    return result ? native_type_spelling(*result) : "<unknown>";
+                }
+                return "<unknown>";
+            }
+            const std::string operand_type = expression_type(operand);
+            std::optional<std::string> unary_result;
+            if (expression.text == "+") unary_result = unary_plus_result_type_name(operand_type);
+            else if (expression.text == "-") unary_result = unary_minus_result_type_name(operand_type);
+            else if (expression.text == "~") unary_result = bitwise_not_result_type_name(operand_type);
+            return unary_result ? *unary_result : operand_type;
         }
         if (expression.kind == ExprKind::Binary && expression.children.size() == 2U) {
             const std::string operation = expression.text;
             if (operation == "==" || operation == "!=" || operation == "<" || operation == "<=" || operation == ">" || operation == ">=" || operation == "&&" || operation == "||") return "bool";
             const std::string left = expression_type(*expression.children[0]);
             const std::string right = expression_type(*expression.children[1]);
-            if (is_double_float_type(left) || is_double_float_type(right)) return "double";
-            if (is_single_float_type(left) || is_single_float_type(right)) return "float";
-            return left;
+            std::optional<std::string> common;
+            if (operation == "&" || operation == "|" || operation == "^")
+                common = bitwise_binary_result_type_name(left, right);
+            else if (operation == "<<" || operation == ">>")
+                common = shift_result_type_name(left, right);
+            else
+                common = common_numeric_type_name(left, right);
+            if (!common) return "<unknown>";
+            const auto resolved = resolve_builtin_type(*common);
+            return resolved ? native_type_spelling(*resolved) : "<unknown>";
         }
         if (expression.kind == ExprKind::Conditional && expression.children.size() == 3U &&
             expression.children[1] && expression.children[2]) {
             const std::string when_true = expression_type(*expression.children[1]);
             const std::string when_false = expression_type(*expression.children[2]);
-            if (!is_integer_type(when_true) && !is_float_type(when_true)) return "<unknown>";
-            if (!is_integer_type(when_false) && !is_float_type(when_false)) return "<unknown>";
-            if (is_double_float_type(when_true) || is_double_float_type(when_false)) return "double";
-            if (is_single_float_type(when_true) || is_single_float_type(when_false)) return "float";
-            return "int";
+            const auto common = common_numeric_type_name(when_true, when_false);
+            if (!common) return "<unknown>";
+            const auto resolved = resolve_builtin_type(*common);
+            return resolved ? native_type_spelling(*resolved) : "<unknown>";
         }
         if (expression.kind == ExprKind::Call && !expression.children.empty()) {
             const Expression& callee = *expression.children[0];
@@ -3770,6 +3885,15 @@ private:
         std::memcpy(&bits, &value, sizeof(bits));
         emit_mov_rax_immediate(bits);
         code_.insert(code_.end(), {0x66U, 0x48U, 0x0FU, 0x6EU, 0xC0U}); // movq xmm0,rax
+    }
+
+    void emit_single_immediate(float value) {
+        std::uint32_t bits = 0U;
+        static_assert(sizeof(bits) == sizeof(value), "float and uint32 sizes must match");
+        std::memcpy(&bits, &value, sizeof(bits));
+        code_.insert(code_.end(), {0xB8U});
+        emit_u32(bits);
+        code_.insert(code_.end(), {0x66U, 0x0FU, 0x6EU, 0xC0U}); // movd xmm0,eax
     }
 
     struct ResolvedCallee {
@@ -3907,117 +4031,309 @@ private:
             code_.insert(code_.end(), {0x48U, 0x83U, 0xC4U, static_cast<std::uint8_t>(cleanup)});
             temporary_depth_ -= count;
         }
+        if (!is_float_type(target.return_type)) emit_normalize_integer_value(target.return_type);
     }
 
     struct ConstantValue {
         bool floating = false;
-        std::int64_t integer = 0;
+        std::uint64_t integer_bits = 0U;
         double real = 0.0;
+        std::string type;
     };
 
-    static bool checked_add(std::int64_t left, std::int64_t right, std::int64_t& output) {
-        if ((right > 0 && left > std::numeric_limits<std::int64_t>::max() - right) ||
-            (right < 0 && left < std::numeric_limits<std::int64_t>::min() - right)) return false;
-        output = left + right;
-        return true;
+    static std::uint64_t constant_integer_mask(std::uint8_t width) noexcept {
+        return width >= 64U ? std::numeric_limits<std::uint64_t>::max()
+                            : ((std::uint64_t{1} << width) - 1U);
     }
 
-    static bool checked_subtract(std::int64_t left, std::int64_t right, std::int64_t& output) {
-        if ((right < 0 && left > std::numeric_limits<std::int64_t>::max() + right) ||
-            (right > 0 && left < std::numeric_limits<std::int64_t>::min() + right)) return false;
-        output = left - right;
-        return true;
+    static std::uint64_t constant_integer_normalize(std::uint64_t bits,
+                                                     const BuiltinTypeDescriptor& descriptor) noexcept {
+        return bits & constant_integer_mask(descriptor.width_bits);
     }
 
-    static bool checked_multiply(std::int64_t left, std::int64_t right, std::int64_t& output) {
-        if (left == 0 || right == 0) { output = 0; return true; }
-        if ((left == -1 && right == std::numeric_limits<std::int64_t>::min()) ||
-            (right == -1 && left == std::numeric_limits<std::int64_t>::min())) return false;
-        if (left > 0) {
-            if (right > 0 && left > std::numeric_limits<std::int64_t>::max() / right) return false;
-            if (right < 0 && right < std::numeric_limits<std::int64_t>::min() / left) return false;
-        } else {
-            if (right > 0 && left < std::numeric_limits<std::int64_t>::min() / right) return false;
-            if (right < 0 && left < std::numeric_limits<std::int64_t>::max() / right) return false;
+    static std::int64_t constant_integer_signed_value(
+        std::uint64_t bits, const BuiltinTypeDescriptor& descriptor) noexcept {
+        bits = constant_integer_normalize(bits, descriptor);
+        if (descriptor.width_bits < 64U) {
+            const std::uint64_t sign_bit = std::uint64_t{1} << (descriptor.width_bits - 1U);
+            if ((bits & sign_bit) != 0U) bits |= ~constant_integer_mask(descriptor.width_bits);
         }
-        output = left * right;
+        std::int64_t result = 0;
+        static_assert(sizeof(result) == sizeof(bits), "integer bit-cast requires 64-bit int64_t");
+        std::memcpy(&result, &bits, sizeof(result));
+        return result;
+    }
+
+    bool constant_convert_integer_bits(const ConstantValue& value,
+                                       const BuiltinTypeDescriptor& destination,
+                                       std::uint64_t& converted) const {
+        const auto source = native_integer_descriptor(value.type);
+        if (!source) return false;
+        std::uint64_t bits = constant_integer_normalize(value.integer_bits, *source);
+        if (source->category == BuiltinTypeCategory::SignedInteger &&
+            source->width_bits < destination.width_bits) {
+            const std::uint64_t sign_bit = std::uint64_t{1} << (source->width_bits - 1U);
+            if ((bits & sign_bit) != 0U) bits |= ~constant_integer_mask(source->width_bits);
+        }
+        converted = bits & constant_integer_mask(destination.width_bits);
+        return true;
+    }
+
+    bool constant_integer_to_double(const ConstantValue& value, double& converted) const {
+        const auto source = native_integer_descriptor(value.type);
+        if (!source) return false;
+        const std::uint64_t bits = constant_integer_normalize(value.integer_bits, *source);
+        if (source->category == BuiltinTypeCategory::SignedInteger) {
+            converted = static_cast<double>(constant_integer_signed_value(bits, *source));
+        } else {
+            converted = static_cast<double>(bits);
+        }
         return true;
     }
 
     bool evaluate_constant(const Expression& expression, ConstantValue& value) const {
         if (expression.kind == ExprKind::Literal) {
-            if (expression.text == "true" || expression.text == "TRUE") { value.integer = 1; return true; }
-            if (expression.text == "false" || expression.text == "FALSE") { value.integer = 0; return true; }
-            if (expression.text.find('.') != std::string::npos) {
+            if (expression.text == "true" || expression.text == "TRUE") {
+                value.type = "bool";
+                value.integer_bits = 1U;
+                return true;
+            }
+            if (expression.text == "false" || expression.text == "FALSE") {
+                value.type = "bool";
+                value.integer_bits = 0U;
+                return true;
+            }
+            if (expression.character_value) {
+                value.type = "char";
+                value.integer_bits = *expression.character_value;
+                return true;
+            }
+            value.type = expression_type(expression);
+            if (expression.numeric_literal &&
+                expression.numeric_literal->kind == NumericLiteralKind::Floating) {
+                value.floating = true;
+                if (!parse_numeric_floating(expression, value.real) || !std::isfinite(value.real)) return false;
+                if (is_single_float_type(value.type))
+                    value.real = static_cast<double>(static_cast<float>(value.real));
+                return std::isfinite(value.real);
+            }
+            if (expression.numeric_literal &&
+                expression.numeric_literal->kind == NumericLiteralKind::Integer) {
+                if (!parse_numeric_integer(expression, value.integer_bits) ||
+                    !native_integer_descriptor(value.type)) return false;
+                const auto descriptor = native_integer_descriptor(value.type);
+                value.integer_bits = constant_integer_normalize(value.integer_bits, *descriptor);
+                return true;
+            }
+            if (expression.text.find_first_of(".eE") != std::string::npos) {
                 value.floating = true;
                 return parse_floating(expression.text, value.real) && std::isfinite(value.real);
             }
-            return parse_integer(expression.text, value.integer);
-        }
-        if (expression.kind == ExprKind::Unary && expression.children.size() == 1U) {
-            ConstantValue child;
-            if (!evaluate_constant(*expression.children.front(), child)) return false;
-            if (expression.text == "!") {
-                value.integer = child.floating ? (child.real == 0.0 ? 1 : 0) : (child.integer == 0 ? 1 : 0);
-                return true;
-            }
-            if (expression.text == "+") { value = child; return true; }
-            if (expression.text == "-") {
-                if (child.floating) { value.floating = true; value.real = -child.real; return std::isfinite(value.real); }
-                if (child.integer == std::numeric_limits<std::int64_t>::min()) return false;
-                value.integer = -child.integer;
-                return true;
-            }
-            return false;
-        }
-        if (expression.kind != ExprKind::Binary || expression.children.size() != 2U) return false;
-        ConstantValue left, right;
-        if (!evaluate_constant(*expression.children[0], left) || !evaluate_constant(*expression.children[1], right)) return false;
-        const std::string& op = expression.text;
-        const bool comparison = op == "==" || op == "!=" || op == "<" || op == "<=" || op == ">" || op == ">=";
-        const bool logical = op == "&&" || op == "||";
-        if (left.floating || right.floating) {
-            if (!(op == "+" || op == "-" || op == "*" || op == "/" || comparison || logical)) return false;
-            const double a = left.floating ? left.real : static_cast<double>(left.integer);
-            const double b = right.floating ? right.real : static_cast<double>(right.integer);
-            if (op == "/" && b == 0.0) return false;
-            if (logical) value.integer = (op == "&&") ? (a != 0.0 && b != 0.0) : (a != 0.0 || b != 0.0);
-            else if (comparison) {
-                if (op == "==") value.integer = a == b;
-                else if (op == "!=") value.integer = a != b;
-                else if (op == "<") value.integer = a < b;
-                else if (op == "<=") value.integer = a <= b;
-                else if (op == ">") value.integer = a > b;
-                else value.integer = a >= b;
-            } else {
-                value.floating = true;
-                if (op == "+") value.real = a + b;
-                else if (op == "-") value.real = a - b;
-                else if (op == "*") value.real = a * b;
-                else value.real = a / b;
-                if (!std::isfinite(value.real)) return false;
-            }
+            std::int64_t legacy_integer = 0;
+            if (!parse_integer(expression.text, legacy_integer) ||
+                !native_integer_descriptor(value.type)) return false;
+            value.integer_bits = static_cast<std::uint64_t>(legacy_integer);
+            value.integer_bits = constant_integer_normalize(value.integer_bits,
+                *native_integer_descriptor(value.type));
             return true;
         }
-        const std::int64_t a = left.integer, b = right.integer;
-        if (logical) value.integer = (op == "&&") ? (a != 0 && b != 0) : (a != 0 || b != 0);
-        else if (comparison) {
-            if (op == "==") value.integer = a == b;
-            else if (op == "!=") value.integer = a != b;
-            else if (op == "<") value.integer = a < b;
-            else if (op == "<=") value.integer = a <= b;
-            else if (op == ">") value.integer = a > b;
-            else value.integer = a >= b;
-        } else if (op == "+") { if (!checked_add(a, b, value.integer)) return false; }
-        else if (op == "-") { if (!checked_subtract(a, b, value.integer)) return false; }
-        else if (op == "*") { if (!checked_multiply(a, b, value.integer)) return false; }
+        if (expression.kind == ExprKind::Unary && expression.children.size() == 1U &&
+            expression.children[0]) {
+            const Expression& operand_expression = *expression.children[0];
+            value.type = expression_type(expression);
+            if (value.type == "<unknown>" || value.type == "<error>") return false;
+
+            // A directly-negated signed-minimum literal is a legal single
+            // magnitude spelling even though its positive magnitude is outside
+            // the signed type's positive range.
+            if (expression.text == "-" && operand_expression.kind == ExprKind::Literal &&
+                operand_expression.numeric_literal &&
+                operand_expression.numeric_literal->kind == NumericLiteralKind::Integer) {
+                std::uint64_t magnitude = 0U;
+                const auto destination = native_integer_descriptor(value.type);
+                if (!destination || !parse_numeric_integer(operand_expression, magnitude)) return false;
+                value.integer_bits = constant_integer_normalize(std::uint64_t{0} - magnitude, *destination);
+                return true;
+            }
+
+            ConstantValue child;
+            if (!evaluate_constant(operand_expression, child)) return false;
+            if (expression.text == "!") {
+                const bool truthy = child.floating ? child.real != 0.0 : child.integer_bits != 0U;
+                value.type = "bool";
+                value.integer_bits = truthy ? 0U : 1U;
+                return true;
+            }
+            if (child.floating) {
+                if (expression.text == "+") {
+                    value = child;
+                    value.type = expression_type(expression);
+                    return true;
+                }
+                if (expression.text == "-") {
+                    value.floating = true;
+                    value.type = expression_type(expression);
+                    value.real = -child.real;
+                    if (is_single_float_type(value.type))
+                        value.real = static_cast<double>(static_cast<float>(value.real));
+                    return std::isfinite(value.real);
+                }
+                return false;
+            }
+            const auto result_descriptor = native_integer_descriptor(value.type);
+            if (!result_descriptor) return false;
+            std::uint64_t operand_bits = 0U;
+            if (!constant_convert_integer_bits(child, *result_descriptor, operand_bits)) return false;
+            if (expression.text == "+") value.integer_bits = operand_bits;
+            else if (expression.text == "-") value.integer_bits = std::uint64_t{0} - operand_bits;
+            else if (expression.text == "~") value.integer_bits = ~operand_bits;
+            else return false;
+            value.integer_bits = constant_integer_normalize(value.integer_bits, *result_descriptor);
+            return true;
+        }
+        if (expression.kind != ExprKind::Binary || expression.children.size() != 2U ||
+            !expression.children[0] || !expression.children[1]) return false;
+
+        ConstantValue left, right;
+        if (!evaluate_constant(*expression.children[0], left) ||
+            !evaluate_constant(*expression.children[1], right)) return false;
+        const std::string& op = expression.text;
+        const bool comparison = op == "==" || op == "!=" || op == "<" || op == "<=" ||
+                                op == ">" || op == ">=";
+        const bool logical = op == "&&" || op == "||";
+        std::string operation_type = expression_type(expression);
+        if (comparison) {
+            const auto common = common_numeric_type_name(left.type, right.type);
+            if (common) operation_type = *common;
+            else if (is_boolean_type(left.type) && is_boolean_type(right.type)) operation_type = "bool";
+            else if (fold_type(left.type) == "char" && fold_type(right.type) == "char") operation_type = "char";
+            else return false;
+        }
+        if (logical) {
+            const bool lhs_truth = left.floating ? left.real != 0.0 : left.integer_bits != 0U;
+            const bool rhs_truth = right.floating ? right.real != 0.0 : right.integer_bits != 0U;
+            value.type = "bool";
+            value.integer_bits = op == "&&" ? (lhs_truth && rhs_truth) : (lhs_truth || rhs_truth);
+            return true;
+        }
+
+        if (left.floating || right.floating) {
+            if (!(comparison || op == "+" || op == "-" || op == "*" || op == "/")) return false;
+            double a = left.floating ? left.real : 0.0;
+            double b = right.floating ? right.real : 0.0;
+            if (!left.floating && !constant_integer_to_double(left, a)) return false;
+            if (!right.floating && !constant_integer_to_double(right, b)) return false;
+            const bool single = is_single_float_type(operation_type);
+            if (single) {
+                const float af = static_cast<float>(a);
+                const float bf = static_cast<float>(b);
+                if (comparison) {
+                    value.type = "bool";
+                    if (op == "==") value.integer_bits = af == bf;
+                    else if (op == "!=") value.integer_bits = af != bf;
+                    else if (op == "<") value.integer_bits = af < bf;
+                    else if (op == "<=") value.integer_bits = af <= bf;
+                    else if (op == ">") value.integer_bits = af > bf;
+                    else value.integer_bits = af >= bf;
+                    return true;
+                }
+                if (op == "/" && bf == 0.0F) return false;
+                value.floating = true;
+                value.type = operation_type;
+                float result = 0.0F;
+                if (op == "+") result = af + bf;
+                else if (op == "-") result = af - bf;
+                else if (op == "*") result = af * bf;
+                else result = af / bf;
+                value.real = static_cast<double>(result);
+                return std::isfinite(value.real);
+            }
+            if (comparison) {
+                value.type = "bool";
+                if (op == "==") value.integer_bits = a == b;
+                else if (op == "!=") value.integer_bits = a != b;
+                else if (op == "<") value.integer_bits = a < b;
+                else if (op == "<=") value.integer_bits = a <= b;
+                else if (op == ">") value.integer_bits = a > b;
+                else value.integer_bits = a >= b;
+                return true;
+            }
+            if (op == "/" && b == 0.0) return false;
+            value.floating = true;
+            value.type = operation_type;
+            if (op == "+") value.real = a + b;
+            else if (op == "-") value.real = a - b;
+            else if (op == "*") value.real = a * b;
+            else value.real = a / b;
+            return std::isfinite(value.real);
+        }
+
+        const auto operation_descriptor = native_integer_descriptor(operation_type);
+        if (!operation_descriptor) return false;
+        std::uint64_t a = 0U, b = 0U;
+        if (!constant_convert_integer_bits(left, *operation_descriptor, a) ||
+            !constant_convert_integer_bits(right, *operation_descriptor, b)) return false;
+        const std::uint8_t width = operation_descriptor->width_bits;
+        const std::uint64_t mask = constant_integer_mask(width);
+        value.type = comparison ? "bool" : operation_type;
+
+        if (comparison) {
+            bool result = false;
+            if (op == "==") result = a == b;
+            else if (op == "!=") result = a != b;
+            else if (operation_descriptor->category == BuiltinTypeCategory::SignedInteger) {
+                const std::int64_t signed_a = constant_integer_signed_value(a, *operation_descriptor);
+                const std::int64_t signed_b = constant_integer_signed_value(b, *operation_descriptor);
+                if (op == "<") result = signed_a < signed_b;
+                else if (op == "<=") result = signed_a <= signed_b;
+                else if (op == ">") result = signed_a > signed_b;
+                else result = signed_a >= signed_b;
+            } else {
+                if (op == "<") result = a < b;
+                else if (op == "<=") result = a <= b;
+                else if (op == ">") result = a > b;
+                else result = a >= b;
+            }
+            value.integer_bits = result ? 1U : 0U;
+            return true;
+        }
+
+        if (op == "+") value.integer_bits = (a + b) & mask;
+        else if (op == "-") value.integer_bits = (a - b) & mask;
+        else if (op == "*") value.integer_bits = (a * b) & mask;
+        else if (op == "&") value.integer_bits = a & b;
+        else if (op == "|") value.integer_bits = a | b;
+        else if (op == "^") value.integer_bits = a ^ b;
         else if (op == "/" || op == "%") {
-            if (b == 0 || (a == std::numeric_limits<std::int64_t>::min() && b == -1)) return false;
-            value.integer = op == "/" ? a / b : a % b;
-        } else if (op == "&") value.integer = a & b;
-        else if (op == "|") value.integer = a | b;
-        else if (op == "^") value.integer = a ^ b;
-        else return false;
+            if (b == 0U) return false;
+            if (operation_descriptor->category == BuiltinTypeCategory::SignedInteger) {
+                const std::int64_t signed_a = constant_integer_signed_value(a, *operation_descriptor);
+                const std::int64_t signed_b = constant_integer_signed_value(b, *operation_descriptor);
+                if (signed_a == std::numeric_limits<std::int64_t>::min() && signed_b == -1) return false;
+                const std::int64_t signed_result = op == "/" ? signed_a / signed_b : signed_a % signed_b;
+                std::memcpy(&value.integer_bits, &signed_result, sizeof(value.integer_bits));
+            } else value.integer_bits = op == "/" ? a / b : a % b;
+        } else if (op == "<<" || op == ">>") {
+            const auto count_descriptor = native_integer_descriptor(right.type);
+            if (!count_descriptor) return false;
+            std::uint64_t count = right.integer_bits & constant_integer_mask(count_descriptor->width_bits);
+            if (count_descriptor->category == BuiltinTypeCategory::SignedInteger) {
+                const std::int64_t signed_count = constant_integer_signed_value(right.integer_bits, *count_descriptor);
+                if (signed_count < 0) return false;
+                count = static_cast<std::uint64_t>(signed_count);
+            }
+            if (count >= width) return false;
+            if (op == "<<") value.integer_bits = (a << static_cast<unsigned int>(count)) & mask;
+            else if (operation_descriptor->category == BuiltinTypeCategory::SignedInteger) {
+                value.integer_bits = a >> static_cast<unsigned int>(count);
+                const std::uint64_t sign_bit = std::uint64_t{1} << (width - 1U);
+                if (count != 0U && (a & sign_bit) != 0U) {
+                    const unsigned int fill_shift = static_cast<unsigned int>(width - count);
+                    value.integer_bits |= (std::numeric_limits<std::uint64_t>::max() << fill_shift) & mask;
+                }
+            } else value.integer_bits = a >> static_cast<unsigned int>(count);
+        } else return false;
+        value.integer_bits &= mask;
         return true;
     }
 
@@ -4026,21 +4342,54 @@ private:
         if (expression.kind == ExprKind::Binary) {
             ConstantValue folded;
             if (evaluate_constant(expression, folded)) {
-                if (folded.floating) emit_double_immediate(folded.real);
-                else emit_mov_rax_immediate(static_cast<std::uint64_t>(folded.integer));
+                if (folded.floating) {
+                    if (is_single_float_type(expression_type(expression)))
+                        emit_single_immediate(static_cast<float>(folded.real));
+                    else emit_double_immediate(folded.real);
+                } else {
+                    emit_mov_rax_immediate(folded.integer_bits);
+                    emit_normalize_integer_value(expression_type(expression));
+                }
                 ++stats_.constant_folded_expressions;
                 return;
             }
         }
         switch (expression.kind) {
         case ExprKind::Literal: {
-            if (expression.text == "true" || expression.text == "TRUE") {
+            if (expression.character_value) {
+                emit_mov_rax_immediate(*expression.character_value);
+                emit_normalize_integer_value("char");
+            } else if (expression.text == "true" || expression.text == "TRUE") {
                 emit_mov_rax_immediate(1U);
             } else if (expression.text == "false" || expression.text == "FALSE") {
                 emit_xor_eax_eax();
-            } else if (expression.text.find('.') != std::string::npos) {
+            } else if (expression.numeric_literal &&
+                       expression.numeric_literal->kind == NumericLiteralKind::Floating) {
                 double value = 0.0;
-                if (!parse_floating(expression.text, value)) {
+                if (!parse_numeric_floating(expression, value) || !std::isfinite(value)) {
+                    add_diag(*diagnostics_, "XN51C0016", "floating-point literal is invalid or overflows its source format", expression.span);
+                    return;
+                }
+                if (is_single_float_type(expression_type(expression))) {
+                    const float rounded = static_cast<float>(value);
+                    if (!std::isfinite(rounded)) {
+                        add_diag(*diagnostics_, "XN51C0016", "float32 literal overflows to infinity", expression.span);
+                        return;
+                    }
+                    emit_single_immediate(rounded);
+                } else emit_double_immediate(value);
+            } else if (expression.numeric_literal &&
+                       expression.numeric_literal->kind == NumericLiteralKind::Integer) {
+                std::uint64_t magnitude = 0U;
+                if (!parse_numeric_integer(expression, magnitude)) {
+                    add_diag(*diagnostics_, "XN48C0016", "integer literal magnitude exceeds the supported 64-bit range", expression.span);
+                    return;
+                }
+                emit_mov_rax_immediate(magnitude);
+                emit_normalize_integer_value(expression_type(expression));
+            } else if (expression.text.find_first_of(".eE") != std::string::npos) {
+                double value = 0.0;
+                if (!parse_floating(expression.text, value) || !std::isfinite(value)) {
                     add_diag(*diagnostics_, "XN51C0016", "invalid floating-point literal", expression.span);
                     return;
                 }
@@ -4069,7 +4418,7 @@ private:
                 std::numeric_limits<std::size_t>::max(), slot);
             return;
         }
-        case ExprKind::Unary:
+        case ExprKind::Unary: {
             if (expression.children.size() != 1U) {
                 add_diag(*diagnostics_, "XN48C0018", "malformed unary expression", expression.span);
                 return;
@@ -4100,9 +4449,10 @@ private:
             }
             compile_expression(*expression.children[0]);
             if (!diagnostics_->empty()) return;
+            const std::string unary_result_type = expression_type(expression);
             if (expression.text == "-") {
-                if (is_float_type(expression_type(expression))) {
-                    if (is_single_float_type(expression_type(expression))) {
+                if (is_float_type(unary_result_type)) {
+                    if (is_single_float_type(unary_result_type)) {
                         code_.insert(code_.end(), {0xB8U}); emit_u32(0x80000000U);
                         code_.insert(code_.end(), {0x66U, 0x0FU, 0x6EU, 0xC8U, 0x0FU, 0x57U, 0xC1U});
                     } else {
@@ -4110,12 +4460,33 @@ private:
                         emit_u64(0x8000000000000000ULL);
                         code_.insert(code_.end(), {0x66U, 0x48U, 0x0FU, 0x6EU, 0xC8U, 0x66U, 0x0FU, 0x57U, 0xC1U});
                     }
+                } else if (const auto info = native_integer_descriptor(unary_result_type)) {
+                    if (info->width_bits == 8U) code_.insert(code_.end(), {0xF6U, 0xD8U});
+                    else if (info->width_bits == 16U) code_.insert(code_.end(), {0x66U, 0xF7U, 0xD8U});
+                    else if (info->width_bits == 32U) code_.insert(code_.end(), {0xF7U, 0xD8U});
+                    else code_.insert(code_.end(), {0x48U, 0xF7U, 0xD8U});
                 } else code_.insert(code_.end(), {0x48U, 0xF7U, 0xD8U});
-            } else if (expression.text == "+") { /* identity */ }
-            else if (expression.text == "!") {
+            } else if (expression.text == "+") { /* identity; result promotion is normalized below */ }
+            else if (expression.text == "~") {
+                if (const auto info = native_integer_descriptor(unary_result_type)) {
+                    if (info->width_bits == 8U) code_.insert(code_.end(), {0xF6U, 0xD0U});
+                    else if (info->width_bits == 16U) code_.insert(code_.end(), {0x66U, 0xF7U, 0xD0U});
+                    else if (info->width_bits == 32U) code_.insert(code_.end(), {0xF7U, 0xD0U});
+                    else code_.insert(code_.end(), {0x48U, 0xF7U, 0xD0U});
+                } else {
+                    add_diag(*diagnostics_, "XN48C0019A", "bitwise complement requires a supported integer type", expression.span);
+                    return;
+                }
+            } else if (expression.text == "!") {
                 code_.insert(code_.end(), {0x48U, 0x85U, 0xC0U, 0x0FU, 0x94U, 0xC0U, 0x0FU, 0xB6U, 0xC0U});
-            } else add_diag(*diagnostics_, "XN48C0019", "unary operator is not supported by the native backend", expression.span);
+                return;
+            } else {
+                add_diag(*diagnostics_, "XN48C0019", "unary operator is not supported by the native backend", expression.span);
+                return;
+            }
+            emit_normalize_integer_value(unary_result_type);
             return;
+        }
         case ExprKind::Binary:
             compile_binary(expression);
             return;
@@ -4153,7 +4524,7 @@ private:
                 "conditional expression condition must have bool type", expression.children[0]->span);
             return;
         }
-        if (result_type != "int" && result_type != "float" && result_type != "double") {
+        if (!is_native_integer_type(result_type) && !is_float_type(result_type)) {
             add_diag(*diagnostics_, "XN115C0002",
                 "conditional expression has no supported numeric result type", expression.span);
             return;
@@ -4370,35 +4741,151 @@ private:
         compile_expression(*expression.children[1]);
         if (use_register) active_expression_gp_registers_.pop_back();
         if (!diagnostics_->empty()) return;
-        code_.insert(code_.end(), {0x48U, 0x89U, 0xC1U}); // mov rcx,rax
+        code_.insert(code_.end(), {0x48U, 0x89U, 0xC1U}); // mov rcx,rax (right operand)
         if (use_register) emit_move_volatile_register_to_rax(scratch_register);
         else if (use_frame_spill) emit_load_rax_spill(allocation->second.spill_slot);
         else {
-            code_.push_back(0x58U); // pop rax
+            code_.push_back(0x58U); // pop rax (left operand)
             --temporary_depth_;
         }
-        if (operation == "+") code_.insert(code_.end(), {0x48U, 0x01U, 0xC8U});
-        else if (operation == "-") code_.insert(code_.end(), {0x48U, 0x29U, 0xC8U});
-        else if (operation == "*") code_.insert(code_.end(), {0x48U, 0x0FU, 0xAFU, 0xC1U});
-        else if (operation == "/" || operation == "%") {
-            code_.insert(code_.end(), {0x48U, 0x99U, 0x48U, 0xF7U, 0xF9U}); // cqo; idiv rcx
-            if (operation == "%") code_.insert(code_.end(), {0x48U, 0x89U, 0xD0U}); // mov rax,rdx
-        } else if (operation == "&") code_.insert(code_.end(), {0x48U, 0x21U, 0xC8U});
-        else if (operation == "|") code_.insert(code_.end(), {0x48U, 0x09U, 0xC8U});
-        else if (operation == "^") code_.insert(code_.end(), {0x48U, 0x31U, 0xC8U});
-        else if (operation == "<<") code_.insert(code_.end(), {0x48U, 0xD3U, 0xE0U});
-        else if (operation == ">>") code_.insert(code_.end(), {0x48U, 0xD3U, 0xF8U});
-        else if (operation == "==" || operation == "!=" || operation == "<" || operation == "<=" || operation == ">" || operation == ">=") {
-            std::uint8_t set_opcode = 0x94U;
-            if (operation == "!=") set_opcode = 0x95U;
-            else if (operation == "<") set_opcode = 0x9CU;
-            else if (operation == "<=") set_opcode = 0x9EU;
-            else if (operation == ">") set_opcode = 0x9FU;
-            else if (operation == ">=") set_opcode = 0x9DU;
-            code_.insert(code_.end(), {0x48U, 0x39U, 0xC8U, 0x0FU, set_opcode, 0xC0U, 0x0FU, 0xB6U, 0xC0U});
-        } else {
-            add_diag(*diagnostics_, "XN48C001D", "binary operator is not supported by N48", expression.span);
+
+        const bool comparison = operation == "==" || operation == "!=" || operation == "<" ||
+            operation == "<=" || operation == ">" || operation == ">=";
+        std::string operation_type = expression_type(expression);
+        if (comparison) {
+            const auto common = common_numeric_type_name(left_type, right_type);
+            if (common) operation_type = *common;
+            else if (is_boolean_type(left_type) && is_boolean_type(right_type)) operation_type = "uint64";
+            else if (fold_type(left_type) == "char" && fold_type(right_type) == "char") operation_type = "char";
         }
+        const auto integer_info = native_integer_descriptor(operation_type);
+        if (!integer_info) {
+            add_diag(*diagnostics_, "XN48C001D", "binary operator has no supported integer operation type", expression.span);
+            return;
+        }
+        const bool wide = integer_info->width_bits == 64U;
+        const bool unsigned_operation = is_unsigned_native_integer_type(operation_type);
+
+        if (comparison) {
+            if (wide) code_.insert(code_.end(), {0x48U, 0x39U, 0xC8U}); // cmp rax,rcx
+            else code_.insert(code_.end(), {0x39U, 0xC8U}); // cmp eax,ecx
+            std::uint8_t set_opcode = 0x94U; // sete
+            if (operation == "!=") set_opcode = 0x95U; // setne
+            else if (operation == "<") set_opcode = unsigned_operation ? 0x92U : 0x9CU;
+            else if (operation == "<=") set_opcode = unsigned_operation ? 0x96U : 0x9EU;
+            else if (operation == ">") set_opcode = unsigned_operation ? 0x97U : 0x9FU;
+            else if (operation == ">=") set_opcode = unsigned_operation ? 0x93U : 0x9DU;
+            code_.insert(code_.end(), {0x0FU, set_opcode, 0xC0U, 0x0FU, 0xB6U, 0xC0U});
+            return;
+        }
+
+        if (operation == "+") {
+            if (wide) code_.insert(code_.end(), {0x48U, 0x01U, 0xC8U});
+            else code_.insert(code_.end(), {0x01U, 0xC8U});
+        } else if (operation == "-") {
+            if (wide) code_.insert(code_.end(), {0x48U, 0x29U, 0xC8U});
+            else code_.insert(code_.end(), {0x29U, 0xC8U});
+        } else if (operation == "*") {
+            if (wide) code_.insert(code_.end(), {0x48U, 0x0FU, 0xAFU, 0xC1U});
+            else code_.insert(code_.end(), {0x0FU, 0xAFU, 0xC1U});
+        } else if (operation == "/" || operation == "%") {
+            // Make integer divide faults deterministic language traps. x86 DIV/IDIV
+            // also raises #DE for zero and signed-minimum / -1, but relying on the
+            // host exception alone would not give the runtime a stable trap site.
+            std::vector<std::size_t> division_trap_branches;
+            code_.insert(code_.end(), {0x48U, 0x85U, 0xC9U}); // test rcx,rcx
+            division_trap_branches.push_back(emit_jump(0x84U)); // je trap (zero divisor)
+            if (!unsigned_operation) {
+                std::size_t not_signed_minimum = 0U;
+                if (wide) {
+                    code_.insert(code_.end(), {0x48U, 0xBAU}); // mov rdx,imm64
+                    emit_u64(0x8000000000000000ULL);
+                    code_.insert(code_.end(), {0x48U, 0x39U, 0xD0U}); // cmp rax,rdx
+                    not_signed_minimum = emit_jump(0x85U); // jne not_min
+                    code_.insert(code_.end(), {0x48U, 0x83U, 0xF9U, 0xFFU}); // cmp rcx,-1
+                } else {
+                    code_.insert(code_.end(), {0x3DU, 0x00U, 0x00U, 0x00U, 0x80U}); // cmp eax,INT32_MIN
+                    not_signed_minimum = emit_jump(0x85U); // jne not_min
+                    code_.insert(code_.end(), {0x83U, 0xF9U, 0xFFU}); // cmp ecx,-1
+                }
+                division_trap_branches.push_back(emit_jump(0x84U)); // je trap (overflow)
+                if (!patch_rel32(not_signed_minimum, code_.size())) {
+                    add_diag(*diagnostics_, "XN48C001D3", "division overflow guard exceeds rel32 range", expression.span);
+                    return;
+                }
+            }
+            if (unsigned_operation) {
+                if (wide) code_.insert(code_.end(), {0x48U, 0x31U, 0xD2U, 0x48U, 0xF7U, 0xF1U}); // xor rdx,rdx; div rcx
+                else code_.insert(code_.end(), {0x31U, 0xD2U, 0xF7U, 0xF1U}); // xor edx,edx; div ecx
+            } else {
+                if (wide) code_.insert(code_.end(), {0x48U, 0x99U, 0x48U, 0xF7U, 0xF9U}); // cqo; idiv rcx
+                else code_.insert(code_.end(), {0x99U, 0xF7U, 0xF9U}); // cdq; idiv ecx
+            }
+            if (operation == "%") {
+                if (wide) code_.insert(code_.end(), {0x48U, 0x89U, 0xD0U}); // mov rax,rdx
+                else code_.insert(code_.end(), {0x89U, 0xD0U}); // mov eax,edx
+            }
+            const std::size_t jump_over_trap = emit_jump();
+            const std::size_t trap_label = code_.size();
+            code_.insert(code_.end(), {0x0FU, 0x0BU}); // UD2: language arithmetic trap
+            const std::size_t after_trap = code_.size();
+            for (const std::size_t branch : division_trap_branches) {
+                if (!patch_rel32(branch, trap_label)) {
+                    add_diag(*diagnostics_, "XN48C001D4", "division trap branch exceeds rel32 range", expression.span);
+                    return;
+                }
+            }
+            if (!patch_rel32(jump_over_trap, after_trap)) {
+                add_diag(*diagnostics_, "XN48C001D5", "division continuation branch exceeds rel32 range", expression.span);
+                return;
+            }
+        } else if (operation == "&") {
+            if (wide) code_.insert(code_.end(), {0x48U, 0x21U, 0xC8U}); else code_.insert(code_.end(), {0x21U, 0xC8U});
+        } else if (operation == "|") {
+            if (wide) code_.insert(code_.end(), {0x48U, 0x09U, 0xC8U}); else code_.insert(code_.end(), {0x09U, 0xC8U});
+        } else if (operation == "^") {
+            if (wide) code_.insert(code_.end(), {0x48U, 0x31U, 0xC8U}); else code_.insert(code_.end(), {0x31U, 0xC8U});
+        } else if (operation == "<<" || operation == ">>") {
+            // x86 masks the count implicitly; the language does not. Guard
+            // dynamic counts explicitly and trap before executing a bad shift.
+            std::vector<std::size_t> trap_branches;
+            const auto count_info = native_integer_descriptor(right_type);
+            if (count_info && count_info->category == BuiltinTypeCategory::SignedInteger) {
+                code_.insert(code_.end(), {0x48U, 0x85U, 0xC9U}); // test rcx,rcx
+                trap_branches.push_back(emit_jump(0x88U)); // js trap
+            }
+            code_.insert(code_.end(), {0x48U, 0x83U, 0xF9U, integer_info->width_bits}); // cmp rcx,width
+            trap_branches.push_back(emit_jump(0x83U)); // jae trap
+            if (operation == "<<") {
+                if (wide) code_.insert(code_.end(), {0x48U, 0xD3U, 0xE0U});
+                else code_.insert(code_.end(), {0xD3U, 0xE0U});
+            } else if (integer_info->category == BuiltinTypeCategory::SignedInteger) {
+                if (wide) code_.insert(code_.end(), {0x48U, 0xD3U, 0xF8U});
+                else code_.insert(code_.end(), {0xD3U, 0xF8U}); // sar eax,cl
+            } else {
+                if (wide) code_.insert(code_.end(), {0x48U, 0xD3U, 0xE8U});
+                else code_.insert(code_.end(), {0xD3U, 0xE8U}); // shr eax,cl
+            }
+            const std::size_t jump_over_trap = emit_jump();
+            const std::size_t trap_label = code_.size();
+            code_.insert(code_.end(), {0x0FU, 0x0BU}); // UD2: language runtime trap
+            const std::size_t after_trap = code_.size();
+            for (const std::size_t branch : trap_branches) {
+                if (!patch_rel32(branch, trap_label)) {
+                    add_diag(*diagnostics_, "XN48C001D1", "shift trap branch exceeds rel32 range", expression.span);
+                    return;
+                }
+            }
+            if (!patch_rel32(jump_over_trap, after_trap)) {
+                add_diag(*diagnostics_, "XN48C001D2", "shift continuation branch exceeds rel32 range", expression.span);
+                return;
+            }
+        } else {
+            add_diag(*diagnostics_, "XN48C001D", "binary operator is not supported by the native integer backend", expression.span);
+            return;
+        }
+        emit_normalize_integer_value(operation_type);
+
     }
 
     void compile_statement(const Statement& statement) {
@@ -4413,7 +4900,7 @@ private:
             scopes_.pop_back();
             return;
         case StatementKind::VariableDeclaration: {
-            if (!(is_integer_type(statement.type_name) || is_boolean_type(statement.type_name) ||
+            if (!(is_native_integer_type(statement.type_name) || is_boolean_type(statement.type_name) ||
                   is_float_type(statement.type_name) || is_pointer_type(statement.type_name))) {
                 add_diag(*diagnostics_, "XN49C001E", "local declaration uses a type outside the native scalar subset", statement.span);
                 return;
@@ -4431,7 +4918,10 @@ private:
             if (diagnostics_->empty()) {
                 const std::size_t write_machine_code_before = code_.size();
                 if (is_float_type(statement.type_name)) emit_store_xmm0_local(slot, is_single_float_type(statement.type_name));
-                else emit_store_rax_local(slot);
+                else {
+                    emit_normalize_integer_value(statement.type_name);
+                    emit_store_rax_local(slot);
+                }
                 emit_local_register_store_from_result(slot, statement.type_name);
                 record_flow_emitter_anchor(NativeRegisterInstructionOriginKind::FlowDeclare, statement.span,
                     write_machine_code_before, std::numeric_limits<std::size_t>::max(),
@@ -4457,7 +4947,10 @@ private:
                     if (is_float_type(local_type(slot))) {
                         emit_convert_expression_to_float(expression_type(*statement.expressions[1]), is_single_float_type(local_type(slot)));
                         emit_store_xmm0_local(slot, is_single_float_type(local_type(slot)));
-                    } else emit_store_rax_local(slot);
+                    } else {
+                        emit_normalize_integer_value(local_type(slot));
+                        emit_store_rax_local(slot);
+                    }
                     emit_local_register_store_from_result(slot, local_type(slot));
                     record_flow_emitter_anchor(NativeRegisterInstructionOriginKind::FlowWrite, target.span,
                         write_machine_code_before, std::numeric_limits<std::size_t>::max(),
@@ -4495,6 +4988,8 @@ private:
                 if (diagnostics_->empty() && is_float_type(function_.return_type)) {
                     emit_convert_expression_to_float(expression_type(*statement.expressions.front()),
                                                      is_single_float_type(function_.return_type));
+                } else if (diagnostics_->empty()) {
+                    emit_normalize_integer_value(function_.return_type);
                 }
             }
             if (diagnostics_->empty()) {

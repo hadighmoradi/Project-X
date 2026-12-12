@@ -2,6 +2,7 @@
 // SPDX-License-Identifier: GPL-3.0-or-later
 
 #include "xfrontend/target_abi.hpp"
+#include "xfrontend/numeric_types.hpp"
 
 #include <algorithm>
 #include <cctype>
@@ -339,6 +340,30 @@ bool validate_target_abi_descriptor(const TargetAbiDescriptor& descriptor, std::
     if (descriptor.max_direct_aggregate_size == 0U || descriptor.max_direct_aggregate_size > 64U)
         return fail("invalid direct aggregate limit");
     return true;
+}
+
+std::optional<AbiTypeLayout> make_builtin_scalar_abi_layout(
+    std::string_view type_name, const TargetAbiDescriptor& descriptor) {
+    if (!validate_target_abi_descriptor(descriptor)) return std::nullopt;
+    const auto id = resolve_builtin_type(type_name);
+    if (!id) return std::nullopt;
+    const TargetInfo target{static_cast<std::uint8_t>(descriptor.pointer_size * 8U)};
+    const auto builtin = describe_builtin_type(*id, target);
+    if (!builtin || builtin->category == BuiltinTypeCategory::String ||
+        builtin->width_bits == 0U || builtin->width_bits % 8U != 0U) {
+        return std::nullopt;
+    }
+
+    AbiTypeLayout result;
+    result.type_name = std::string(builtin->canonical_name);
+    result.size = static_cast<std::size_t>(builtin->width_bits / 8U);
+    result.alignment = std::min(result.size, descriptor.pointer_size);
+    if (result.alignment == 0U || (result.alignment & (result.alignment - 1U)) != 0U) {
+        return std::nullopt;
+    }
+    result.kind = builtin->category == BuiltinTypeCategory::Floating
+        ? AbiTypeKind::Floating : AbiTypeKind::Integer;
+    return result;
 }
 
 TargetAbiCallPlan classify_target_abi_call(

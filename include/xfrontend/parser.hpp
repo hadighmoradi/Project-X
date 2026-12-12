@@ -7,6 +7,8 @@
 #include "xfrontend/lexer.hpp"
 
 #include <memory>
+#include <optional>
+#include <cstdint>
 #include <string>
 #include <vector>
 
@@ -30,6 +32,8 @@ struct Expression {
     ExprKind kind = ExprKind::Literal;
     std::string text;
     SourceSpan span;
+    std::optional<NumericLiteralInfo> numeric_literal;
+    std::optional<std::uint32_t> character_value;
     std::vector<std::unique_ptr<Expression>> children;
 };
 

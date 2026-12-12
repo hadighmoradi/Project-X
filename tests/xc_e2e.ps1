@@ -1,0 +1,172 @@
+# SPDX-FileCopyrightText: 2026 Hector Moradi
+# SPDX-License-Identifier: GPL-3.0-or-later
+#
+# End-to-end acceptance test for the xc compiler driver.
+# Compiles each sample with xc, runs the produced executable, and asserts the
+# exact process exit code. Run inside a VS x64 environment (run_all.ps1 sets it).
+#
+# Usage: powershell -ExecutionPolicy Bypass -File tests\xc_e2e.ps1 [-Xc <path>] [-Work <dir>]
+
+param(
+    [string]$Xc   = (Join-Path (Split-Path -Parent $PSScriptRoot) "build_out\xc.exe"),
+    [string]$Work = (Join-Path $env:TEMP ("xc_e2e_" + [guid]::NewGuid().ToString("N")))
+)
+
+$ErrorActionPreference = "Stop"
+if (-not (Test-Path $Xc)) { throw "xc not found: $Xc (build the 'xc' target first)" }
+if (-not (Get-Command link.exe -ErrorAction SilentlyContinue)) {
+    throw "link.exe not on PATH. Run from a Visual Studio x64 Developer PowerShell."
+}
+New-Item -ItemType Directory -Force -Path $Work | Out-Null
+
+$results = New-Object System.Collections.Generic.List[object]
+
+function Add-Result($name, $ok, $detail) {
+    $results.Add([pscustomobject]@{ Name = $name; Ok = $ok; Detail = $detail }) | Out-Null
+    $tag = if ($ok) { "PASS" } else { "FAIL" }
+    Write-Host ("[{0}] {1} - {2}" -f $tag, $name, $detail)
+}
+
+function Write-Src($file, $text) { Set-Content -Path (Join-Path $Work $file) -Value $text -Encoding ascii }
+
+# Run a native process without PowerShell swallowing the exit code.
+function Invoke-Native($exe, $arguments, $cwd) {
+    $psi = New-Object System.Diagnostics.ProcessStartInfo
+    $psi.FileName = $exe
+    $psi.Arguments = $arguments
+    $psi.WorkingDirectory = $cwd
+    $psi.UseShellExecute = $false
+    $psi.RedirectStandardOutput = $true
+    $psi.RedirectStandardError = $true
+    $p = [System.Diagnostics.Process]::Start($psi)
+    $out = $p.StandardOutput.ReadToEnd()
+    $err = $p.StandardError.ReadToEnd()
+    $p.WaitForExit()
+    return [pscustomobject]@{ Exit = $p.ExitCode; Out = $out; Err = $err }
+}
+
+function Test-Compile-Run($name, $files, $expectedExit) {
+    $exeName = "$name.exe"
+    $args = (($files | ForEach-Object { "`"$_`"" }) -join " ") + " -o `"$exeName`""
+    $c = Invoke-Native $Xc $args $Work
+    if ($c.Exit -ne 0) { Add-Result $name $false ("xc exit {0}: {1}" -f $c.Exit, ($c.Err + $c.Out).Trim()); return }
+    $r = Invoke-Native (Join-Path $Work $exeName) "" $Work
+    Add-Result $name ($r.Exit -eq $expectedExit) ("program exit {0}, expected {1}" -f $r.Exit, $expectedExit)
+}
+
+function Test-Compile-Fails($name, $file, $expectedCode) {
+    $c = Invoke-Native $Xc "`"$file`" -o `"$name.exe`"" $Work
+    $text = $c.Err + $c.Out
+    $ok = ($c.Exit -eq 1) -and ($text -like "*$expectedCode*") -and (-not (Test-Path (Join-Path $Work "$name.exe")))
+    Add-Result $name $ok ("xc exit {0}, diagnostic {1} {2}" -f $c.Exit, $expectedCode, $(if ($text -like "*$expectedCode*") {"seen"} else {"MISSING"}))
+}
+
+# 1. Single module, function call, if/else.
+Write-Src "single.src" @"
+module Single;
+private function Add(int left, int right) returns int { return left + right; }
+public function Main() returns int {
+    int total = Add(19, 23);
+    if (total == 42) { return 42; } else { return 1; }
+}
+"@
+Test-Compile-Run "single" @("single.src") 42
+
+# 2. Loop plus floating-point.
+Write-Src "loop.src" @"
+module Loop;
+private function Sum(int count) returns int {
+    int i = 0; int total = 0;
+    while (i < count) { total = total + i; i = i + 1; }
+    return total;
+}
+public function Main() returns int {
+    int base = Sum(9);
+    double half = 2.5 + 3.5;
+    if (half > 5.0) { return base + 6; } else { return 1; }
+}
+"@
+Test-Compile-Run "loop" @("loop.src") 42
+
+# 3. Two modules with import.
+Write-Src "Math.src" @"
+module Math;
+public function Add(int left, int right) returns int { return left + right; }
+public function Triple(int value) returns int { return value + value + value; }
+"@
+Write-Src "App.src" @"
+module App;
+import Math;
+public function Main() returns int {
+    int sum = Math.Add(10, 4);
+    int tripled = Math.Triple(sum);
+    if (tripled == 42) { return 42; } else { return 1; }
+}
+"@
+Test-Compile-Run "multi" @("Math.src", "App.src") 42
+
+# 4. Exit code is whatever Main returns (guards against a hard-coded 42).
+Write-Src "seven.src" "module Seven; public function Main() returns int { return 7; }"
+Test-Compile-Run "seven" @("seven.src") 7
+
+# 5. Negative cases: spec-mandated compile errors.
+Write-Src "divzero.src" "module DivZero; public function Main() returns int { return 7 / 0; }"
+Test-Compile-Fails "divzero" "divzero.src" "XSEM0047"
+
+Write-Src "narrow.src" "module Narrow; public function Main() returns int { int64 v = 5; return v; }"
+Test-Compile-Fails "narrow" "narrow.src" "XSEM0012"
+
+# 6. Missing entry point must be rejected, not silently linked.
+Write-Src "noentry.src" "module NoEntry; public function Helper() returns int { return 1; }"
+$c = Invoke-Native $Xc "`"noentry.src`" -o `"noentry.exe`"" $Work
+Add-Result "noentry" (($c.Exit -ne 0) -and (-not (Test-Path (Join-Path $Work "noentry.exe")))) ("xc exit {0}, no exe produced" -f $c.Exit)
+
+# 6b. Malformed inputs must produce a clean diagnostic (exit 1), never a crash or a half-built exe.
+Set-Content -Path (Join-Path $Work "empty.src") -Value "" -Encoding ascii
+Write-Src "truncated.src" "module"
+Write-Src "unclosed.src" "module M; public function Main() returns int { return 1"
+Write-Src "dup.src" "module Dup; public function Main() returns int { return 1; } public function Main() returns int { return 2; }"
+Write-Src "missingmod.src" "module R; import Missing; public function Main() returns int { return Missing.F(); }"
+foreach ($bad in @("empty", "truncated", "unclosed", "dup", "missingmod")) {
+    $c = Invoke-Native $Xc "`"$bad.src`" -o `"$bad.exe`"" $Work
+    $clean = ($c.Exit -eq 1) -and (($c.Err + $c.Out) -match "error X") -and (-not (Test-Path (Join-Path $Work "$bad.exe")))
+    Add-Result "malformed-$bad" $clean ("xc exit {0}, diagnostic emitted, no exe" -f $c.Exit)
+}
+
+# 6c. UTF-8 BOM and non-ASCII text (Persian/Cyrillic) must be accepted.
+[System.IO.File]::WriteAllText((Join-Path $Work "bom.src"),
+    "module Bom; public function Main() returns int { return 3; }`n",
+    (New-Object System.Text.UTF8Encoding($true)))
+Test-Compile-Run "utf8-bom" @("bom.src") 3
+$persian = -join ([char[]](0x0633, 0x0644, 0x0627, 0x0645))
+if ($persian.Length -ne 4) { throw "test setup error: Persian sample string was not built (length $($persian.Length))" }
+[System.IO.File]::WriteAllText((Join-Path $Work "unicode.src"),
+    "module Unicode; // $persian`npublic function Main() returns int { return 5; }`n",
+    (New-Object System.Text.UTF8Encoding($false)))
+Test-Compile-Run "unicode-comment" @("unicode.src") 5
+
+# 6d. Scale: 300 functions in one module.
+$big = New-Object System.Text.StringBuilder
+[void]$big.AppendLine("module Big;")
+for ($i = 0; $i -lt 300; $i++) {
+    [void]$big.AppendLine(("private function F{0}(int v) returns int {{ return v + {1}; }}" -f $i, ($i % 7)))
+}
+$calls = (0..59 | ForEach-Object { "int r$_ = F$_($_)" }) -join "; "
+[void]$big.AppendLine("public function Main() returns int { $calls; return r0 + r1 + 39; }")
+Set-Content -Path (Join-Path $Work "big.src") -Value $big.ToString() -Encoding ascii
+Test-Compile-Run "scale-300-functions" @("big.src") 41
+
+# 7. Missing input file.
+$c = Invoke-Native $Xc "`"does_not_exist.src`"" $Work
+Add-Result "missing-input" ($c.Exit -eq 3) ("xc exit {0}, expected 3" -f $c.Exit)
+
+# 8. Usage error.
+$c = Invoke-Native $Xc "--no-such-option" $Work
+Add-Result "bad-option" ($c.Exit -eq 2) ("xc exit {0}, expected 2" -f $c.Exit)
+
+$failed = @($results | Where-Object { -not $_.Ok }).Count
+Write-Host ""
+Write-Host ("xc e2e: {0} passed, {1} failed, {2} total" -f ($results.Count - $failed), $failed, $results.Count)
+Write-Host "work dir: $Work"
+if ($failed -ne 0) { exit 1 }
+exit 0

@@ -87,7 +87,7 @@ void run_semantic_tests(int& passed, int& failed) {
     }, passed, failed);
     semantic_case("A006_infer_float_return", [&] {
         const auto result = semantic_result("function Value() { return 1.25; }");
-        semantic_require(result.functions[0].inferred_return_type == "float", "float return should be inferred");
+        semantic_require(result.functions[0].inferred_return_type == "double", "unsuffixed floating return should be inferred as double");
     }, passed, failed);
     semantic_case("A007_parameter_reference", [&] {
         valid("function Add(int left, int right) returns int { return left + right; }");
@@ -179,7 +179,7 @@ void run_semantic_tests(int& passed, int& failed) {
     semantic_case("A036_infer_numeric_branch_return", [&] {
         const auto result = semantic_result("function Value(bool flag) { if (flag) { return 1; } else { return 2.5; } }");
         semantic_require(result.succeeded(), "compatible numeric return paths should pass");
-        semantic_require(result.functions[0].inferred_return_type == "float", "numeric return should promote to float");
+        semantic_require(result.functions[0].inferred_return_type == "double", "mixed int32 and unsuffixed floating return should promote to double");
     }, passed, failed);
     semantic_case("A037_incompatible_return_categories", [&] {
         invalid("function Value(bool flag) { if (flag) { return 1; } else { return \"x\"; } }", "XSEM0010");

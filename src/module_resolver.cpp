@@ -2,6 +2,7 @@
 // SPDX-License-Identifier: GPL-3.0-or-later
 
 #include "xfrontend/module_resolver.hpp"
+#include "xfrontend/numeric_types.hpp"
 
 #include <algorithm>
 #include <functional>
@@ -26,27 +27,67 @@ std::string fold(std::string value) {
 }
 
 std::string canonical_type(const std::string& type) {
-    const std::string value = fold(type);
-    if (value == "integer") return "int";
-    if (value == "boolean") return "bool";
-    return value;
+    const std::string builtin = canonical_builtin_type_name(type);
+    return builtin.empty() ? fold(type) : builtin;
 }
 
 bool is_numeric_type(const std::string& type) {
-    const std::string value = canonical_type(type);
-    return value == "int" || value == "float" || value == "double";
+    return is_numeric_type_name(type);
 }
 
-bool external_type_compatible(const std::string& destination, const std::string& source) {
+bool parse_integer_literal_expression(const Expression& expression,
+                                      std::uint64_t& magnitude,
+                                      bool& negative) noexcept {
+    negative = false;
+    const Expression* literal_expression = &expression;
+    if (expression.kind == ExprKind::Unary &&
+        (expression.text == "-" || expression.text == "+") &&
+        expression.children.size() == 1U && expression.children[0] &&
+        expression.children[0]->kind == ExprKind::Literal) {
+        negative = expression.text == "-";
+        literal_expression = expression.children[0].get();
+    }
+    if (literal_expression->kind != ExprKind::Literal) return false;
+    if (literal_expression->numeric_literal) {
+        const NumericLiteralInfo& info = *literal_expression->numeric_literal;
+        if (info.kind != NumericLiteralKind::Integer || info.suffix != NumericLiteralSuffix::None ||
+            info.integer_magnitude_overflow || !info.separators_valid) return false;
+        magnitude = info.integer_magnitude;
+        return true;
+    }
+    // Compatibility fallback for AST nodes constructed by older tools/tests.
+    return parse_decimal_integer_magnitude(literal_expression->text, magnitude);
+}
+
+bool external_type_compatible(const std::string& destination, const std::string& source,
+                              const Expression* expression = nullptr) {
+    if (expression != nullptr && expression->kind == ExprKind::Literal &&
+        expression->numeric_literal) {
+        const NumericLiteralInfo& literal = *expression->numeric_literal;
+        if (literal.kind == NumericLiteralKind::Floating) {
+            double parsed_value = 0.0;
+            if (!resolve_floating_literal_type(literal) ||
+                !parse_floating_literal_value(literal, parsed_value)) return false;
+        } else {
+            const auto source_type = resolve_integer_literal_type(literal, false);
+            if (!source_type || !can_represent_integer_literal(
+                    literal.integer_magnitude, *source_type, TargetInfo{}, false)) return false;
+        }
+    }
     if (destination.empty() || source.empty() || destination == "<unknown>" || source == "<unknown>") {
         return true;
     }
     const std::string dst = canonical_type(destination);
     const std::string src = canonical_type(source);
-    if (dst == src) return true;
-    if ((dst == "float" || dst == "double") && src == "int") return true;
-    if (dst == "double" && src == "float") return true;
-    return false;
+    if (dst == src || implicit_conversion_allowed(source, destination)) return true;
+    if (expression == nullptr) return false;
+    std::uint64_t magnitude = 0U;
+    bool negative = false;
+    if (!parse_integer_literal_expression(*expression, magnitude, negative)) return false;
+    const std::string builtin = canonical_builtin_type_name(destination);
+    const auto expected = resolve_builtin_type(builtin);
+    return expected && can_contextualize_integer_literal(
+        magnitude, *expected, TargetInfo{}, negative);
 }
 
 bool is_generic_parameter(const FunctionDeclaration& function, const std::string& type_name) {
@@ -63,11 +104,36 @@ std::string infer_static_expression_type(const Expression& expression) {
         const std::string value = fold(expression.text);
         if (value == "true" || value == "false") return "bool";
         if (value == "null") return "null";
-        if (!expression.text.empty() && expression.text.front() == '\"') return "string";
-        if (expression.text.find_first_of(".eE") != std::string::npos) return "float";
-        return "int";
+        if (!expression.text.empty() && expression.text.front() == '"') return "string";
+        if (expression.numeric_literal) {
+            const NumericLiteralInfo& info = *expression.numeric_literal;
+            if (info.kind == NumericLiteralKind::Floating) {
+                const auto resolved = resolve_floating_literal_type(info);
+                double parsed_value = 0.0;
+                if (!resolved || !parse_floating_literal_value(info, parsed_value)) return "<unknown>";
+                return canonical_builtin_type_name(builtin_type_name(*resolved));
+            }
+            const auto resolved = resolve_integer_literal_type(info, false);
+            if (!resolved || !can_represent_integer_literal(
+                    info.integer_magnitude, *resolved, TargetInfo{}, false)) return "<unknown>";
+            return canonical_builtin_type_name(builtin_type_name(*resolved));
+        }
+        std::uint64_t magnitude = 0U;
+        const auto literal_type = parse_decimal_integer_magnitude(expression.text, magnitude)
+            ? default_integer_literal_type(magnitude, false) : std::nullopt;
+        return literal_type
+            ? canonical_builtin_type_name(builtin_type_name(*literal_type)) : "<unknown>";
     }
     if (expression.kind == ExprKind::Unary && !expression.children.empty() && expression.children[0]) {
+        if (expression.text == "-") {
+            std::uint64_t magnitude = 0U;
+            bool negative = false;
+            if (parse_integer_literal_expression(expression, magnitude, negative) && negative) {
+                const auto literal_type = default_integer_literal_type(magnitude, true);
+                return literal_type
+                    ? canonical_builtin_type_name(builtin_type_name(*literal_type)) : "<unknown>";
+            }
+        }
         return infer_static_expression_type(*expression.children[0]);
     }
     if (expression.kind == ExprKind::Binary && expression.children.size() >= 2U &&
@@ -79,9 +145,8 @@ std::string infer_static_expression_type(const Expression& expression) {
             expression.text == "&&" || expression.text == "||") return "bool";
         if (expression.text == "+" && left == "string" && right == "string") return "string";
         if (is_numeric_type(left) && is_numeric_type(right)) {
-            if (left == "double" || right == "double") return "double";
-            if (left == "float" || right == "float") return "float";
-            return "int";
+            const auto common = common_numeric_type_name(left, right);
+            return common ? *common : "<unknown>";
         }
     }
     if (expression.kind == ExprKind::Conditional && expression.children.size() == 3U &&
@@ -91,9 +156,8 @@ std::string infer_static_expression_type(const Expression& expression) {
         const std::string when_false = canonical_type(infer_static_expression_type(*expression.children[2]));
         if (condition != "bool" || !is_numeric_type(when_true) || !is_numeric_type(when_false))
             return "<unknown>";
-        if (when_true == "double" || when_false == "double") return "double";
-        if (when_true == "float" || when_false == "float") return "float";
-        return "int";
+        const auto common = common_numeric_type_name(when_true, when_false);
+        return common ? *common : "<unknown>";
     }
     if (expression.kind == ExprKind::List && !expression.children.empty() && expression.children[0]) {
         const std::string element = infer_static_expression_type(*expression.children[0]);
@@ -363,7 +427,9 @@ void validate_qualified_call(const Expression& expression, const Expression& cal
             if (actual == "<unknown>" || actual.empty() || is_generic_parameter(*candidate, expected)) continue;
             if (canonical_type(actual) == canonical_type(expected)) {
                 score += 2;
-            } else if (external_type_compatible(expected, actual)) {
+            } else if (index + 1U < expression.children.size() && expression.children[index + 1U] &&
+                       external_type_compatible(expected, actual,
+                           expression.children[index + 1U].get())) {
                 score += 1;
             } else {
                 return std::pair<bool, int>{false, score};

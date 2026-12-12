@@ -345,4 +345,115 @@ void run_lexer_tests(int& passed, int& failed) {
         require(has_diagnostic(result, "XLEX0001"), "UTF-8 validation must include comments");
     }, passed, failed);
 
+    run_test("L043_numeric_metadata_radix_suffix_and_separator", [&] {
+        const auto result = xfrontend::lex_source("0xFF_FFu16 0b1010u8 1.25f32 1e3f64");
+        require(result.succeeded(), "valid radix, separator and suffix forms should lex");
+        require(token(result, 0).numeric_literal.has_value(), "integer metadata expected");
+        require(token(result, 0).numeric_literal->radix == 16U, "hex radix metadata expected");
+        require(token(result, 0).numeric_literal->integer_magnitude == 65535U,
+                "hex magnitude should ignore separators");
+        require(token(result, 0).numeric_literal->suffix == xfrontend::NumericLiteralSuffix::U16,
+                "u16 suffix metadata expected");
+        require(token(result, 1).numeric_literal->radix == 2U, "binary radix metadata expected");
+        require(token(result, 1).numeric_literal->integer_magnitude == 10U,
+                "binary magnitude expected");
+        require(token(result, 2).numeric_literal->suffix == xfrontend::NumericLiteralSuffix::F32,
+                "f32 suffix metadata expected");
+        require(token(result, 3).numeric_literal->has_exponent,
+                "exponent metadata should be preserved without a decimal point");
+    }, passed, failed);
+
+    run_test("L044_invalid_radix_digit_is_diagnosed", [&] {
+        const auto result = xfrontend::lex_source("0b102");
+        require(has_diagnostic(result, "XLEX0009"), "out-of-radix digit diagnostic expected");
+    }, passed, failed);
+
+    run_test("L045_invalid_numeric_suffix_is_diagnosed", [&] {
+        const auto result = xfrontend::lex_source("12i128 1.5u8");
+        require(has_diagnostic(result, "XLEX0007"), "unknown integer suffix diagnostic expected");
+        require(has_diagnostic(result, "XLEX0006"), "integer suffix on float diagnostic expected");
+    }, passed, failed);
+
+    run_test("L046_adjacent_identifier_is_not_consumed_as_suffix", [&] {
+        const auto result = xfrontend::lex_source("12abc");
+        require(result.succeeded(), "number followed by an identifier remains valid");
+        require(token(result, 0).kind == TokenKind::IntegerLiteral, "integer token expected");
+        require(token(result, 1).kind == TokenKind::Identifier, "identifier must remain separate");
+    }, passed, failed);
+
+    run_test("L047_float_suffix_can_type_integer_shaped_spelling", [&] {
+        const auto result = xfrontend::lex_source("1f32 1f64");
+        require(result.succeeded(), "explicit float suffix should make an integer-shaped spelling floating");
+        require(token(result, 0).kind == TokenKind::FloatingLiteral, "f32-suffixed token must be floating");
+        require(token(result, 1).kind == TokenKind::FloatingLiteral, "f64-suffixed token must be floating");
+        require(token(result, 0).numeric_literal->suffix == xfrontend::NumericLiteralSuffix::F32,
+                "f32 suffix must remain on literal metadata");
+    }, passed, failed);
+
+    run_test("L048_octal_literal_metadata", [&] {
+        const auto result = xfrontend::lex_source("0o377u16");
+        require(result.succeeded(), "valid octal literal should lex");
+        require(token(result, 0).numeric_literal->radix == 8U, "octal radix metadata expected");
+        require(token(result, 0).numeric_literal->integer_magnitude == 255U,
+                "octal magnitude should be decoded correctly");
+    }, passed, failed);
+
+    run_test("L049_ascii_character_literal_scalar", [&] {
+        const auto result = xfrontend::lex_source("'A'");
+        require(result.succeeded(), "ASCII character literal should lex");
+        require(token(result, 0).kind == TokenKind::CharacterLiteral,
+                "character token expected");
+        require(token(result, 0).character_value == static_cast<std::uint32_t>('A'),
+                "ASCII Unicode scalar value mismatch");
+    }, passed, failed);
+
+    run_test("L050_multibyte_character_literal_scalar", [&] {
+        const auto result = xfrontend::lex_source(u8"'م'");
+        require(result.succeeded(), "Persian character literal should lex");
+        require(token(result, 0).character_value == 0x0645U,
+                "Persian Unicode scalar value mismatch");
+    }, passed, failed);
+
+    run_test("L051_supplementary_character_literal_scalar", [&] {
+        const auto result = xfrontend::lex_source(u8"'🙂'");
+        require(result.succeeded(), "supplementary-plane scalar should lex");
+        require(token(result, 0).character_value == 0x1F642U,
+                "supplementary Unicode scalar mismatch");
+    }, passed, failed);
+
+    run_test("L052_supported_character_escapes", [&] {
+        const auto result = xfrontend::lex_source(R"X('\n' '\0' '\\' '\'')X");
+        require(result.succeeded(), "supported character escapes should lex");
+        require(token(result, 0).character_value == 10U, "newline escape mismatch");
+        require(token(result, 1).character_value == 0U, "NUL escape mismatch");
+        require(token(result, 2).character_value == static_cast<std::uint32_t>('\\'),
+                "backslash escape mismatch");
+        require(token(result, 3).character_value == static_cast<std::uint32_t>('\''),
+                "apostrophe escape mismatch");
+    }, passed, failed);
+
+    run_test("L053_empty_character_literal_is_rejected", [&] {
+        const auto result = xfrontend::lex_source("''");
+        require(!result.succeeded(), "empty character literal must fail");
+        require(has_diagnostic(result, "XLEX0010"), "empty character diagnostic expected");
+    }, passed, failed);
+
+    run_test("L054_multiple_scalar_character_literal_is_rejected", [&] {
+        const auto result = xfrontend::lex_source(u8"'ab'");
+        require(!result.succeeded(), "multi-scalar character literal must fail");
+        require(has_diagnostic(result, "XLEX0010"), "character arity diagnostic expected");
+    }, passed, failed);
+
+    run_test("L055_unsupported_character_escape_is_rejected", [&] {
+        const auto result = xfrontend::lex_source("'\\q'");
+        require(!result.succeeded(), "unsupported character escape must fail");
+        require(has_diagnostic(result, "XLEX0012"), "invalid character escape diagnostic expected");
+    }, passed, failed);
+
+    run_test("L056_unterminated_character_literal_is_rejected", [&] {
+        const auto result = xfrontend::lex_source("'x");
+        require(!result.succeeded(), "unterminated character literal must fail");
+        require(has_diagnostic(result, "XLEX0013"), "unterminated character diagnostic expected");
+    }, passed, failed);
+
 }

@@ -40,9 +40,12 @@ private:
     void lex_identifier_or_keyword();
     void lex_number();
     void lex_string();
+    void lex_character();
     void lex_operator_or_punctuation();
 
-    void emit(TokenKind kind, const SourcePosition& start);
+    void emit(TokenKind kind, const SourcePosition& start,
+              std::optional<NumericLiteralInfo> numeric_literal = std::nullopt,
+              std::optional<std::uint32_t> character_value = std::nullopt);
     void add_diagnostic(const char* code, const char* message,
                         const SourcePosition& start, const SourcePosition& end);
 

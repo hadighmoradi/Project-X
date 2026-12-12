@@ -176,21 +176,29 @@ void test_n57_float_constant_fold(std::size_t index) {
     require(result.stats.constant_folded_expressions >= 1U, "floating constant expression was not folded");
 }
 
+// Approved numeric policy (D-NUM): an integer division or remainder whose
+// divisor is a constant zero is a compile error.
 void test_n57_division_by_zero_is_not_folded(std::size_t index) {
     (void)index;
     const auto result = compile_one(
         "module NoZeroFold; public function Main() returns int { return 7 / 0; }", "n57-zero-divisor");
-    require(result.succeeded(), "zero-divisor expression should remain a runtime operation in this stage");
+    require(!result.succeeded(), "constant integer division by zero must be rejected at compile time");
+    require(!result.diagnostics.empty() && result.diagnostics.front().code == "XSEM0047",
+            "constant integer division by zero must report XSEM0047");
     require(result.stats.constant_folded_expressions == 0U, "division by zero was folded unsafely");
 }
 
+// Approved numeric policy: signed arithmetic wraps at the result width, so a
+// constant expression that exceeds int64 is defined behaviour, not undefined.
+// The test keeps its historical name; it now asserts deterministic wrapping.
 void test_n57_integer_overflow_is_not_folded(std::size_t index) {
     (void)index;
     const auto result = compile_one(
-        "module OverflowFold; public function Main() returns int { return 9223372036854775807 + 1; }",
-        "n57-overflow-not-folded");
-    require(result.succeeded(), "overflowing constant expression must fall back to runtime codegen");
-    require(result.stats.constant_folded_expressions == 0U, "signed overflow was folded with undefined behavior");
+        "module OverflowFold; public function Main() returns int64 { return 9223372036854775807 + 1; }",
+        "n57-overflow-wraps");
+    require(result.succeeded(), "wrapping constant expression must compile deterministically");
+    require(result.stats.constant_folded_expressions >= 1U,
+            "wrapping constant expression was not folded at its result width");
 }
 
 void test_n58_loop_codegen_metrics(std::size_t index) {
