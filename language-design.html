@@ -94,8 +94,8 @@ footer{border-top:1px solid var(--line);padding:22px 0 35px;color:var(--muted);f
 <article class="card"><h3>Modular runtime</h3><p>Only the library pieces used by a program should be included in its output.</p></article>
 <article class="card"><h3>Measure the result</h3><p>We need repeatable tests for executable size, startup time, and performance. Static linking alone does not guarantee a small file.</p></article>
 </div></section>
-<section id="syntax"><div class="kicker">04 · Code style</div><h2>A quick look at X syntax</h2><p class="section-intro">The current syntax reference uses UTF-8 .src files, braces for blocks, semicolons at the end of statements, and the function keyword.</p>
-<div class="codegrid"><article class="card"><h3>A function</h3><pre>function Add(left, right) {
+<section id="syntax"><div class="kicker">04 · Code style</div><h2>A quick look at X syntax</h2><p class="section-intro">The current syntax reference uses UTF-8 .src files, braces for blocks, semicolons at the end of statements, and the function keyword. Parameters are explicitly typed; a function's return type is inferred from its <code>return</code> statements.</p>
+<div class="codegrid"><article class="card"><h3>A function</h3><pre>function Add(int left, int right) {
     return left + right;
 }</pre></article><article class="card"><h3>A condition</h3><pre>if (ready) {
     PrintLine "Ready";
@@ -165,7 +165,7 @@ PE32+ executable</pre></div>
 <article class="card"><h3>اندازه‌گیری واقعی</h3><p>حجم فایل، زمان شروع و سرعت اجرا باید با آزمون‌های تکرارپذیر سنجیده شوند. Static Linking به‌تنهایی کافی نیست.</p></article>
 </div>
 <div class="kicker" style="margin-top:30px">۰۴ · شکل کدنویسی</div><h2>یک نگاه به نحو X</h2><p class="section-intro">فایل سورس با پسوند .src و متن UTF-8 است. بلوک‌ها آکولاد دارند، هر دستور با سمی‌کالن تمام می‌شود و تابع با function تعریف می‌شود.</p>
-<div class="codegrid"><article class="card"><h3>تابع</h3><pre>function Add(left, right) {
+<div class="codegrid"><article class="card"><h3>تابع</h3><pre>function Add(int left, int right) {
     return left + right;
 }</pre></article><article class="card"><h3>شرط</h3><pre>if (ready) {
     PrintLine "آماده است";
