@@ -45,13 +45,15 @@ footer{margin-top:30px;padding:24px 0 34px;border-top:1px solid rgba(153,197,215
 <section id="quickstart"><div class="section-head"><div><p class="kicker">Where the compiler is today</p><h2>Write a real X file, build a real executable</h2></div><p class="note"><code>xc</code> turns one or more X source files into a native Windows executable. It is a real, working compiler for a focused part of the language — not yet a complete language.</p></div>
 <div class="qs">
 <div class="card"><h3>A program (<code>hello.src</code>)</h3><pre><code>module Hello;
-private function Add(int a, int b) returns int {
+
+function Add(int a, int b) {
     return a + b;
 }
-public function Main() returns int {
+
+function Main() {
     int total = Add(19, 23);
     if (total == 42) { return 42; } else { return 1; }
-}</code></pre><p>The process exit code is whatever <code>Main</code> returns, so this program exits with <code>42</code>.</p></div>
+}</code></pre><p>The process exit code is whatever <code>Main</code> returns, so this program exits with <code>42</code>. Parameters are explicitly typed; a function's return type is inferred from its <code>return</code> statements.</p><p><em>Current backend note:</em> the native backend today still requires an explicit return type on functions with a body — <code>function Add(int a, int b) returns int { ... }</code> — and a <code>module</code> declaration. That is a temporary limitation of this backend, not a change to the language syntax.</p></div>
 <div class="card"><h3>Build and run</h3><pre><code>:: from a Visual Studio x64 Developer Prompt, in the repo
 cmake -S . -B build -G "NMake Makefiles" -DCMAKE_BUILD_TYPE=Release
 cmake --build build --target xc
