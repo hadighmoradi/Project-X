@@ -105,6 +105,52 @@ public function Main() returns int {
 "@
 Test-Compile-Run "multi" @("Math.src", "App.src") 42
 
+# 3b. Approved syntax: return types inferred from `return` (no `returns` clause).
+Write-Src "inferred.src" @"
+module Inferred;
+function Add(int a, int b) {
+    return a + b;
+}
+function Main() {
+    int total = Add(19, 23);
+    if (total == 42) { return 42; } else { return 1; }
+}
+"@
+Test-Compile-Run "inferred-return-type" @("inferred.src") 42
+
+Write-Src "InfMath.src" @"
+module InfMath;
+public function Add(int a, int b) {
+    return a + b;
+}
+public function Half(double x) {
+    return x / 2.0;
+}
+"@
+Write-Src "InfApp.src" @"
+module InfApp;
+import InfMath;
+function Main() {
+    int sum = InfMath.Add(40, 2);
+    double h = InfMath.Half(10.0);
+    if (h == 5.0) { return sum; } else { return 1; }
+}
+"@
+Test-Compile-Run "inferred-multi-module" @("InfMath.src", "InfApp.src") 42
+
+# 3c. Floating-point division with non-constant operands.
+Write-Src "fdiv.src" @"
+module FDiv;
+function Main() returns int {
+    double x = 10.0;
+    double y = 4.0;
+    double q = x / y;
+    double r = 20.0 / x;
+    if (q == 2.5) { if (r == 2.0) { return 42; } else { return 2; } } else { return 1; }
+}
+"@
+Test-Compile-Run "float-division" @("fdiv.src") 42
+
 # 4. Exit code is whatever Main returns (guards against a hard-coded 42).
 Write-Src "seven.src" "module Seven; public function Main() returns int { return 7; }"
 Test-Compile-Run "seven" @("seven.src") 7

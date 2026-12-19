@@ -4708,8 +4708,11 @@ private:
                 } else if (operation == "*") {
                     code_.push_back(single ? 0xF3U : 0xF2U); code_.insert(code_.end(), {0x0FU, 0x59U, 0xC1U});
                 } else {
-                    code_.push_back(single ? 0xF3U : 0xF2U); code_.insert(code_.end(), {0x0FU, 0x5EU, 0xC1U});
-                    code_.insert(code_.end(), {0x66U, 0x0FU, 0x28U, 0xC1U});
+                    // xmm1 holds the left operand and xmm0 the right operand, as
+                    // for subtraction: compute xmm1 = xmm1 / xmm0, then move the
+                    // quotient into xmm0. (DIVSD/DIVSS xmm1, xmm0 = ModRM 0xC8.)
+                    code_.push_back(single ? 0xF3U : 0xF2U); code_.insert(code_.end(), {0x0FU, 0x5EU, 0xC8U});
+                    code_.insert(code_.end(), {0x66U, 0x0FU, 0x28U, 0xC1U}); // movapd xmm0,xmm1
                 }
             }
             if (!use_xmm_register && !use_frame_spill) {
