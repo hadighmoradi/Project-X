@@ -507,6 +507,7 @@ private:
             FunctionSymbol symbol;
             symbol.declaration = &declaration;
             symbol.info.name = declaration.name;
+            symbol.info.module_name = unit_.module_name;
             symbol.info.visibility = declaration.visibility;
             symbol.info.total_parameter_count = declaration.parameters.size();
             symbol.info.required_parameter_count = declaration.parameters.size();
@@ -1395,6 +1396,10 @@ SemanticResult analyze_source(const SourceManager& sources, SourceFileId source_
         return result;
     }
     return analyze_semantics(parsed.unit);
+}
+
+std::string semantic_function_signature(const FunctionDeclaration& function) {
+    return signature_of_function(function);
 }
 
 SemanticResult analyze_program(const std::vector<ProgramFile>& files) {
