@@ -403,8 +403,10 @@ void compile_ieee_signed_zero_and_floating_division_by_zero() {
         division_unit, X64CodegenOptions{"numeric_ieee_divide_by_zero", make_coff_x86_64_object_target()});
     n48_require(division_result.succeeded(), "floating division by zero must remain IEEE-754-valid");
     const auto division_code = n48_text_bytes(division_result);
-    n48_require(n48_has_sequence(division_code, {0xF2U, 0x0FU, 0x5EU, 0xC1U}),
-        "double division by zero must lower to DIVSD");
+    // Left operand is in xmm1 and right operand in xmm0, so the quotient is
+    // computed as DIVSD xmm1, xmm0 (ModRM 0xC8) and then moved to xmm0.
+    n48_require(n48_has_sequence(division_code, {0xF2U, 0x0FU, 0x5EU, 0xC8U, 0x66U, 0x0FU, 0x28U, 0xC1U}),
+        "double division by zero must lower to DIVSD left/right and move the quotient to xmm0");
     n48_require(!n48_has_sequence(division_code, {0x0FU, 0x0BU}),
         "floating division by zero must not emit the integer arithmetic trap");
 }

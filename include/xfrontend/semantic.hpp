@@ -21,6 +21,8 @@ struct SemanticFunctionInfo {
     std::size_t required_parameter_count = 0;
     std::size_t total_parameter_count = 0;
     Visibility visibility = Visibility::Private;
+    // Module that declares the function; empty for single-unit analysis.
+    std::string module_name;
 };
 
 struct SemanticResult {
@@ -53,5 +55,8 @@ SemanticResult analyze_source(const SourceManager& sources, SourceFileId source_
 SemanticResult analyze_program(const std::vector<ProgramFile>& files);
 SemanticResult analyze_program(const SourceManager& sources,
                                const std::vector<SourceFileId>& source_ids);
+
+// Canonical overload key used in SemanticFunctionInfo::signature.
+std::string semantic_function_signature(const FunctionDeclaration& function);
 
 } // namespace xfrontend

@@ -39,6 +39,88 @@ NativeSymbolDeclaration make_export_declaration(const CompilationUnit& unit,
         declaration.parameters.push_back(NativeSymbolParameter{parameter.type_name, DropParameterPassing::Value});
     return declaration;
 }
+
+// Deep copies of the parsed AST. The pipeline receives read-only units, so the
+// semantic return-type inference is materialised into private copies instead of
+// mutating caller-owned trees.
+std::unique_ptr<Expression> clone_expression(const Expression* source) {
+    if (source == nullptr) return nullptr;
+    auto copy = std::make_unique<Expression>();
+    copy->kind = source->kind;
+    copy->text = source->text;
+    copy->span = source->span;
+    copy->numeric_literal = source->numeric_literal;
+    copy->character_value = source->character_value;
+    copy->children.reserve(source->children.size());
+    for (const auto& child : source->children) copy->children.push_back(clone_expression(child.get()));
+    return copy;
+}
+
+std::unique_ptr<Statement> clone_statement(const Statement* source) {
+    if (source == nullptr) return nullptr;
+    auto copy = std::make_unique<Statement>();
+    copy->kind = source->kind;
+    copy->name = source->name;
+    copy->type_name = source->type_name;
+    copy->operation = source->operation;
+    copy->explicit_type = source->explicit_type;
+    copy->span = source->span;
+    copy->expressions.reserve(source->expressions.size());
+    for (const auto& expression : source->expressions) copy->expressions.push_back(clone_expression(expression.get()));
+    copy->statements.reserve(source->statements.size());
+    for (const auto& statement : source->statements) copy->statements.push_back(clone_statement(statement.get()));
+    copy->else_branch = clone_statement(source->else_branch.get());
+    return copy;
+}
+
+std::shared_ptr<CompilationUnit> clone_unit(const CompilationUnit& source) {
+    auto copy = std::make_shared<CompilationUnit>();
+    copy->module_name = source.module_name;
+    copy->imports = source.imports;
+    copy->import_spans = source.import_spans;
+    copy->functions.reserve(source.functions.size());
+    for (const auto& function : source.functions) {
+        FunctionDeclaration item;
+        item.name = function.name;
+        item.visibility = function.visibility;
+        item.generic_parameters = function.generic_parameters;
+        item.return_type = function.return_type;
+        item.has_body = function.has_body;
+        item.body = clone_statement(function.body.get());
+        item.span = function.span;
+        item.parameters.reserve(function.parameters.size());
+        for (const auto& parameter : function.parameters) {
+            Parameter p;
+            p.name = parameter.name;
+            p.type_name = parameter.type_name;
+            p.passing_mode = parameter.passing_mode;
+            p.default_value = clone_expression(parameter.default_value.get());
+            p.span = parameter.span;
+            item.parameters.push_back(std::move(p));
+        }
+        copy->functions.push_back(std::move(item));
+    }
+    return copy;
+}
+
+// Language rule (syntax spec §2): a function with a body infers its return type
+// from its return statements; `returns Type` is only required on body-less
+// declarations. The native backend consumes explicit types, so the inferred
+// type from the whole-program semantic pass is written into each body-carrying
+// function that did not declare one.
+void apply_inferred_return_types(CompilationUnit& unit, const SemanticResult& semantic) {
+    const std::string module_key = fold_ascii(unit.module_name);
+    for (auto& function : unit.functions) {
+        if (!function.has_body || !function.return_type.empty()) continue;
+        const std::string signature = semantic_function_signature(function);
+        for (const auto& info : semantic.functions) {
+            if (info.signature != signature || fold_ascii(info.module_name) != module_key) continue;
+            const std::string& inferred = info.inferred_return_type;
+            if (!inferred.empty() && inferred.front() != '<') function.return_type = inferred;
+            break;
+        }
+    }
+}
 }
 
 NativeProgramBuildResult compile_x64_coff_program(
@@ -77,8 +159,17 @@ NativeProgramBuildResult compile_x64_coff_program(
         return result;
     }
 
-    std::vector<X64ExternalFunctionSignature> exports;
+    // Materialise inferred return types into private copies of the units.
+    std::vector<NativeProgramModuleInput> resolved;
+    resolved.reserve(modules.size());
     for (const auto& input : modules) {
+        auto unit = clone_unit(*input.unit);
+        apply_inferred_return_types(*unit, semantic);
+        resolved.push_back(NativeProgramModuleInput{input.display_name, std::move(unit)});
+    }
+
+    std::vector<X64ExternalFunctionSignature> exports;
+    for (const auto& input : resolved) {
         std::vector<NativeSymbolDeclaration> declarations;
         std::vector<std::size_t> indices;
         for (std::size_t index = 0U; index < input.unit->functions.size(); ++index) {
@@ -108,9 +199,9 @@ NativeProgramBuildResult compile_x64_coff_program(
     if (!result.diagnostics.empty()) return result;
 
     std::vector<ObjectFile> objects;
-    result.modules.reserve(modules.size());
-    objects.reserve(modules.size());
-    for (const auto& input : modules) {
+    result.modules.reserve(resolved.size());
+    objects.reserve(resolved.size());
+    for (const auto& input : resolved) {
         X64CodegenOptions module_options = options;
         module_options.object_id = input.unit->module_name + "-native-object";
         module_options.skip_semantic_validation_ = true;
