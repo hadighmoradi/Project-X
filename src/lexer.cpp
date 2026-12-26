@@ -701,10 +701,10 @@ bool Lexer::match_ascii(const char* text) const noexcept {
 }
 
 bool Lexer::is_keyword(const std::string& text) {
-    static const std::array<std::string_view, 19> keywords = {
+    static const std::array<std::string_view, 22> keywords = {
         "function", "module", "import", "public", "private", "internal",
         "returns", "if", "else", "while", "for", "in", "return",
-        "break", "continue", "true", "false", "null", "borrow"
+        "break", "continue", "true", "false", "null", "borrow", "try", "catch", "throw"
     };
     const std::string folded = ascii_lower(text);
     if (std::find(keywords.begin(), keywords.end(), folded) != keywords.end()) {

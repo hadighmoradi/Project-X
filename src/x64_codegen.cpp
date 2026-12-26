@@ -3516,7 +3516,23 @@ private:
         return false;
     }
 
+    static const Statement* find_exception_statement(const Statement& statement) {
+        if (statement.kind == StatementKind::Try || statement.kind == StatementKind::Throw) return &statement;
+        for (const auto& child : statement.statements) {
+            if (child) {
+                if (const auto* found = find_exception_statement(*child)) return found;
+            }
+        }
+        return statement.else_branch ? find_exception_statement(*statement.else_branch) : nullptr;
+    }
+
     bool supported_function_signature() {
+        if (function_.body) {
+            if (const auto* unsupported = find_exception_statement(*function_.body)) {
+                add_diag(*diagnostics_, "XN48C002F", "Native exception handling is not implemented", unsupported->span);
+                return false;
+            }
+        }
         if (!function_.generic_parameters.empty()) {
             add_diag(*diagnostics_, "XN48C0005", "generic functions must be specialized before N48 x64 code generation", function_.span);
             return false;
@@ -5128,6 +5144,9 @@ private:
                     X64FlowBranchEncoding::UnconditionalRel32, true, jump - 1U, jump,
                     loops_.back().continue_target);
             }
+            return;
+        case StatementKind::Try:
+        case StatementKind::Throw:
             return;
         case StatementKind::ForEach:
             add_diag(*diagnostics_, "XN48C002E", "for-in iteration is not yet lowered by the N48 initial backend", statement.span);

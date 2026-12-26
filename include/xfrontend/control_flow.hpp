@@ -58,7 +58,9 @@ enum class FlowEdgeKind : std::uint8_t {
     ConditionalEvaluateTrue,
     ConditionalEvaluateFalse,
     ConditionalTrueMerge,
-    ConditionalFalseMerge
+    ConditionalFalseMerge,
+    Exceptional,
+    CatchHandler
 };
 
 enum class FlowEdgeDomain : std::uint8_t {

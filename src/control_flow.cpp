@@ -187,6 +187,7 @@ private:
     std::vector<LexicalScope> scopes_;
     std::vector<std::vector<FlowVariableId>> owner_scopes_;
     std::vector<LoopTargets> loops_;
+    FlowBlockId exception_target_ = InvalidFlowBlockId;
     std::vector<FlowVariableId> parameter_ids_;
     std::unordered_set<std::string> import_roots_;
     std::unordered_map<const Statement*, FlowControlStatementId> control_statement_ids_;
@@ -527,6 +528,12 @@ private:
             // and arguments so downstream native-register analysis sees the ABI
             // clobber boundary in source evaluation order.
             emit(tail, FlowOperationKind::Call, InvalidFlowVariableId, {}, expression.span);
+            if (exception_target_ != InvalidFlowBlockId) {
+                add_edge(tail, exception_target_, FlowEdgeKind::Exceptional);
+                const auto continuation = add_block(expression.span);
+                add_edge(tail, continuation);
+                tail = continuation;
+            }
             const Expression* owner_receiver = nullptr;
             const bool take_event = is_method_named(expression, "Take", &owner_receiver);
             const bool reset_event = is_method_named(expression, "Reset", &owner_receiver) ||
@@ -835,6 +842,41 @@ private:
             pop_scope();
             return after;
         }
+        case StatementKind::Try: {
+            const auto outer = exception_target_;
+            const auto dispatch = add_block(statement.span);
+            const auto join = add_block(statement.span);
+            exception_target_ = dispatch;
+            for (const auto& body : statement.statements) {
+                if (body) current = build_statement(*body, current);
+            }
+            exception_target_ = outer;
+            if (current != InvalidFlowBlockId) add_edge(current, join);
+            bool exhaustive = false;
+            for (const auto& clause : statement.catches) {
+                if (!clause.body) continue;
+                const auto entry = add_block(clause.span);
+                add_edge(dispatch, entry, FlowEdgeKind::CatchHandler);
+                push_scope();
+                if (!clause.is_catch_all()) {
+                    const auto binding = declare_variable(clause.name, clause.span, false,
+                                                          clause.type_name, "borrow");
+                    emit(entry, FlowOperationKind::Declare, binding, clause.name, clause.span, true);
+                }
+                const auto tail = build_statement(*clause.body, entry);
+                pop_scope();
+                if (tail != InvalidFlowBlockId) add_edge(tail, join);
+                exhaustive = exhaustive || clause.is_catch_all() || fold_name(clause.type_name) == "exception";
+            }
+            if (!exhaustive && outer != InvalidFlowBlockId) add_edge(dispatch, outer, FlowEdgeKind::Exceptional);
+            return join;
+        }
+        case StatementKind::Throw:
+            if (!statement.expressions.empty() && statement.expressions.front()) {
+                current = read_expression(*statement.expressions.front(), current).exit_block;
+            }
+            if (exception_target_ != InvalidFlowBlockId) add_edge(current, exception_target_, FlowEdgeKind::Exceptional);
+            return InvalidFlowBlockId;
         case StatementKind::Break:
             if (!loops_.empty()) {
                 emit_owner_drops_from(current, loops_.back().owner_scope_depth);
@@ -1183,6 +1225,9 @@ std::vector<FlowControlStatementIdentity> enumerate_flow_control_statements(
             if (child) self(self, *child, child_parent);
         }
         if (statement.else_branch) self(self, *statement.else_branch, child_parent);
+        for (const auto& clause : statement.catches) {
+            if (clause.body) self(self, *clause.body, child_parent);
+        }
     };
     visit(visit, root, InvalidFlowControlConstructId);
     return result;
