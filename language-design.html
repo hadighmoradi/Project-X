@@ -1,67 +1,69 @@
 <!-- SPDX-FileCopyrightText: 2026 Hector Moradi -->
 <!-- SPDX-License-Identifier: CC-BY-SA-4.0 -->
 <!doctype html>
-<html lang="en">
+<html lang="en" data-theme="dark">
 <head>
 <meta charset="utf-8">
 <meta name="viewport" content="width=device-width,initial-scale=1">
-<meta name="theme-color" content="#0b1720">
+<meta name="theme-color" content="#0c0b09">
 <meta name="description" content="A friendly overview of Project X, its design influences, code style, and current progress.">
 <title>Project X — Language design</title>
-<link rel="preconnect" href="https://cdn.jsdelivr.net">
-<link href="https://cdn.jsdelivr.net/gh/rastikerdar/vazirmatn@v33.003/Vazirmatn-font-face.css" rel="stylesheet">
-<style>
-:root{color-scheme:dark;--bg:#0b1720;--panel:#12232e;--panel2:#172d39;--line:#29414e;--ink:#edf5f4;--muted:#b2c2c7;--mint:#8be7d2;--blue:#a9c4ff;--gold:#f3ce8c;--max:1100px}
-*{box-sizing:border-box}html{scroll-behavior:smooth}body{margin:0;background:radial-gradient(850px 500px at 90% 0,rgba(60,150,143,.17),transparent 65%),var(--bg);color:var(--ink);font:16px/1.75 system-ui,-apple-system,"Segoe UI",sans-serif}
-a{color:var(--mint);text-decoration:none}a:hover{color:#d3fff6;text-decoration:underline}
-.wrap{width:min(var(--max),calc(100% - 36px));margin:auto}
-header{position:sticky;top:0;z-index:5;background:rgba(11,23,32,.92);backdrop-filter:blur(12px);border-bottom:1px solid var(--line)}
-.nav{min-height:62px;display:flex;align-items:center;justify-content:space-between;gap:18px}
-.brand{font-weight:850;letter-spacing:.1em;color:var(--ink)}
-.links{display:flex;flex-wrap:wrap;gap:18px;font-size:13px;color:var(--muted)}
-.hero{padding:68px 0 36px;display:grid;grid-template-columns:1.3fr .7fr;gap:30px;align-items:center}
-.eyebrow,.kicker{color:var(--mint);font-size:11px;font-weight:850;letter-spacing:.13em;text-transform:uppercase}
-h1{font-size:clamp(40px,6vw,68px);line-height:1.06;letter-spacing:-.045em;margin:12px 0}
-h1 span{color:var(--mint)}h2{font-size:clamp(27px,4vw,38px);line-height:1.2;margin:6px 0 12px;letter-spacing:-.03em}
-h3{font-size:18px;line-height:1.35;margin:0 0 8px}
-.lead{font-size:19px;color:var(--muted);max-width:690px}
-.summary{padding:23px;border:1px solid var(--line);border-radius:18px;background:linear-gradient(145deg,var(--panel2),var(--panel))}
-.summary strong{display:block;font-size:31px;margin:4px 0}.summary small{color:var(--gold)}
-.pills{display:flex;gap:8px;flex-wrap:wrap;margin-top:18px}.pill{padding:5px 10px;border:1px solid var(--line);border-radius:99px;color:var(--muted);font-size:12px}
-section{padding:33px 0}.section-intro{max-width:760px;color:var(--muted);margin:0 0 20px}
-.grid{display:grid;grid-template-columns:repeat(3,minmax(0,1fr));gap:13px}
-.card{padding:19px;border:1px solid var(--line);border-radius:16px;background:linear-gradient(145deg,rgba(18,35,46,.97),rgba(14,29,39,.94))}
-.card p{color:var(--muted);margin:0;font-size:14px}.number{color:var(--mint);font-weight:850;font-size:12px;margin-bottom:7px}
-.visual{padding:16px;border:1px solid var(--line);border-radius:18px;background:var(--panel);margin:20px 0}
-svg{display:block;width:100%;height:auto}.svgline{fill:none;stroke:#547883;stroke-width:2}.svgtile{fill:#172d39;stroke:#385563;stroke-width:1.2}.svghub{fill:#193b43;stroke:#8be7d2;stroke-width:2}.svgmuted{fill:#b2c2c7}
-.influences{display:grid;grid-template-columns:repeat(2,minmax(0,1fr));gap:12px}
-.influence{padding:17px;border:1px solid var(--line);border-radius:14px;background:rgba(18,35,46,.72)}
-.influence p{margin:0;color:var(--muted);font-size:14px}
-.codegrid{display:grid;grid-template-columns:repeat(2,minmax(0,1fr));gap:13px}
-pre{margin:10px 0 0;padding:16px;border:1px solid var(--line);border-radius:12px;background:#07121a;color:#c9f3e9;overflow:auto;font:13px/1.65 ui-monospace,Consolas,monospace}
-.note{border-left:3px solid var(--gold);padding:12px 16px;background:rgba(243,206,140,.06);color:var(--muted);border-radius:0 12px 12px 0;margin:15px 0}
-table{width:100%;border-collapse:collapse;margin:15px 0}th,td{padding:11px 10px;border-bottom:1px solid var(--line);text-align:left;vertical-align:top}th{font-size:13px;color:var(--mint)}td{font-size:14px;color:var(--muted)}
-.actions{display:flex;flex-wrap:wrap;gap:11px;margin:19px 0}.button{display:inline-flex;padding:10px 15px;border-radius:11px;background:var(--mint);color:#08211e;font-weight:800;font-size:14px}.button:hover{color:#08211e;background:#b8ffef;text-decoration:none}.button.secondary{background:transparent;color:var(--ink);border:1px solid var(--line)}
-.fa{direction:rtl;text-align:right;font-family:"Vazirmatn",Tahoma,system-ui,sans-serif}.fa .note{border-left:0;border-right:3px solid var(--gold);border-radius:12px 0 0 12px}.fa td,.fa th{text-align:right}.fa pre{direction:ltr;text-align:left}
-footer{border-top:1px solid var(--line);padding:22px 0 35px;color:var(--muted);font-size:13px;display:flex;justify-content:space-between;gap:16px}
-@media(max-width:760px){.hero{grid-template-columns:1fr;padding-top:42px}.grid{grid-template-columns:1fr 1fr}.codegrid{grid-template-columns:1fr}.links{gap:10px}.influences{grid-template-columns:1fr}}
-@media(max-width:520px){.wrap{width:calc(100% - 26px)}.nav{align-items:flex-start;padding:13px 0}.links{justify-content:flex-end;font-size:12px}.grid{grid-template-columns:1fr}footer{display:block}}
-@media(prefers-reduced-motion:reduce){html{scroll-behavior:auto}}
-</style>
+<link rel="preconnect" href="https://fonts.googleapis.com">
+<link rel="preconnect" href="https://fonts.gstatic.com" crossorigin>
+<link href="https://fonts.googleapis.com/css2?family=Fraunces:ital,wght@0,700;0,900;1,400&amp;family=JetBrains+Mono:wght@400;500;700&amp;family=Space+Grotesk:wght@400;500;700&amp;family=Vazirmatn:wght@400;500;700&amp;display=swap" rel="stylesheet">
+<link rel="stylesheet" href="site.css">
+<script src="site.js" defer></script>
 </head>
-<body>
-<header><div class="wrap nav"><a class="brand" href="index.html">PROJECT X</a><nav class="links"><a href="index.html">Home</a><a href="#ideas">Design ideas</a><a href="#syntax">Code style</a><a href="#status">Progress</a><a href="#fa" lang="fa">فارسی</a></nav></div></header>
-<main class="wrap">
-<section class="hero">
-<div><div class="eyebrow">A language taking shape</div><h1>Simple to write.<br><span>Native by design.</span></h1><p class="lead">I want X to feel comfortable to write, run as a native program, and create executables that stay small. Here is the direction, the ideas behind it, and where the project stands today.</p><div class="pills"><span class="pill">Design goals</span><span class="pill">Current compiler</span><span class="pill">What comes next</span></div></div>
-<aside class="summary"><div class="eyebrow">The project today</div><strong>X <small>working name</small></strong><div>Experimental native compiler</div><div>Current integrated target: Windows x64</div><div>Recent work: typed conditional expressions and expression control flow</div></aside>
+<body id="top">
+<div class="progress-bar" aria-hidden="true"></div>
+<header class="top">
+  <nav class="wrap nav" aria-label="Main navigation">
+    <a class="brand" href="index.html" aria-label="Project X home"><b>/</b>project<span>/</span>x<i class="logo-cursor"></i></a>
+    <div class="links" id="navigation">
+      <a class="hover-link" href="index.html">home</a>
+      <a class="hover-link" href="project-guide.html">guide</a>
+      <a class="hover-link" href="language-design.html" aria-current="page">language</a>
+      <a class="hover-link" href="index.html#naming">naming</a>
+      <a class="hover-link" href="#fa" lang="fa">فارسی</a>
+    </div>
+    <div class="utilities">
+      <a class="stat-pill" href="https://github.com/hadighmoradi/Project-X"><span class="stat-dot"></span>GitHub ↗</a>
+      <div class="theme-toggle" role="group" aria-label="Theme selector"><button class="theme-btn active" data-theme="dark" aria-label="dark theme" aria-pressed="true" title="dark"><svg class="icon" aria-hidden="true" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><path d="M21 13A9 9 0 0 1 11 3a9 9 0 1 0 10 10Z"/></svg></button><button class="theme-btn" data-theme="light" aria-label="light theme" aria-pressed="false" title="light"><svg class="icon" aria-hidden="true" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><path d="M16 12a4 4 0 1 0-8 0 4 4 0 1 0 8 0M12 2v2m0 16v2M2 12h2m16 0h2M5 5l1.5 1.5m11 11L19 19M5 19l1.5-1.5m11-11L19 5"/></svg></button><button class="theme-btn" data-theme="cyber" aria-label="cyber theme" aria-pressed="false" title="cyber"><svg class="icon" aria-hidden="true" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><path d="M4 5l7 7-7 7m9-1h7"/></svg></button></div>
+      <button class="menu" aria-label="Menu" aria-controls="navigation" aria-expanded="false"><svg class="icon" aria-hidden="true" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><path d="M3 6h18M3 12h18M3 18h18"/></svg></button>
+    </div>
+  </nav>
+</header>
+<section id="hero" class="bg-grid banner" aria-labelledby="hero-title">
+  <div class="float-dot amber"></div><div class="float-dot aqua"></div><div class="mouse-glow"></div>
+  <div class="wrap">
+    <div class="meta"><span class="tag">Design</span> · <span>Windows x64</span> · <span class="stat-dot"></span> experimental</div>
+    <h1 id="hero-title" aria-label="Language design"><span class="prompt">$</span> <span class="cursor">Language design</span></h1>
+    <p class="subtitle">Simple to write. Native by design.</p>
+    <p class="intro">Explore the ideas behind X, compare syntax examples and see which parts of the design already compile.</p>
+    <div class="actions"><a href="#goals" class="btn-primary">Design goals <svg class="icon" aria-hidden="true" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><path d="M4 12h16m-7-7 7 7-7 7"/></svg></a>
+      <a href="#syntax" class="btn-secondary"><svg class="icon" aria-hidden="true" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><path d="M8 6l-6 6 6 6m8-12 6 6-6 6M14 3l-4 18"/></svg> See the syntax</a>
+    </div>
+    <div class="facts"><a href="#goals"><strong>01</strong><span>Goals</span></a>
+      <a href="#ideas"><strong>02</strong><span>Influences</span></a>
+      <a href="#size"><strong>03</strong><span>Output size</span></a>
+      <a href="#syntax"><strong>04</strong><span>Syntax</span></a></div>
+  </div>
+  <a class="scroll" href="#goals">scroll</a>
 </section>
-<section id="goals"><div class="kicker">01 · What matters</div><h2>What I want X to be good at</h2><p class="section-intro">The goal is to make everyday programming easy without giving up native speed, small output, or control over system resources.</p><div class="grid">
+<div class="marquee-wrap" aria-hidden="true"><div class="marquee"><span>Project X</span><span>·</span><span>Native code</span><span>·</span><span>Windows x64</span><span>·</span><span>C++17</span><span>·</span><span>AMD64</span><span>·</span><span>COFF</span><span>·</span><span>PE32+</span><span>·</span><span>xc</span><span>·</span><span>Control flow</span><span>·</span><span>Type inference</span><span>·</span><span>Project X</span><span>·</span><span>Native code</span><span>·</span><span>Windows x64</span><span>·</span><span>C++17</span><span>·</span><span>AMD64</span><span>·</span><span>COFF</span><span>·</span><span>PE32+</span><span>·</span><span>xc</span><span>·</span><span>Control flow</span><span>·</span><span>Type inference</span><span>·</span></div></div>
+<main class="wrap">
+<nav class="toc"><a href="#goals">Goals</a><a href="#ideas">Influences</a><a href="#size">Size</a><a href="#syntax">Syntax</a><a href="#compiler">Compiler</a><a href="#status">Status</a><a href="#community">Community</a></nav>
+<section id="goals"><div class="kicker">01 · What matters</div>
+<h2>What I want X to be good at</h2><p class="section-intro">The goal is to make everyday programming easy without giving up native speed, small output, or control over system resources.</p><div class="grid">
+
 <article class="card"><div class="number">01</div><h3>Easy to read</h3><p>Code should be clear and familiar. Simple jobs should take only a few straightforward lines.</p></article>
+
 <article class="card"><div class="number">02</div><h3>Fast native programs</h3><p>Programs should compile to native output. We will compare performance with equivalent C and C++ programs.</p></article>
+
 <article class="card"><div class="number">03</div><h3>Small executables</h3><p>A program should bring only the runtime and library parts it actually needs.</p></article>
 </div></section>
-<section id="ideas"><div class="kicker">02 · Design ideas</div><h2>Good ideas can come from different places</h2><p class="section-intro">I have looked at languages and tools that do different things well. We can learn from each one and still give X its own style.</p>
+<section id="ideas"><div class="kicker">02 · Design ideas</div>
+<h2>Good ideas can come from different places</h2><p class="section-intro">I have looked at languages and tools that do different things well. We can learn from each one and still give X its own style.</p>
 <div class="visual"><svg viewBox="0 0 1000 500" role="img" aria-labelledby="maptitle mapdesc">
 <title id="maptitle">Ideas that shape Project X</title><desc id="mapdesc">Visual Basic informs readable code, C informs native control, PureBasic informs concise window and control APIs, Lazarus is the main reference for X IDE layout, and Delphi is a separate RAD comparison. Visual Basic, PureBasic, Lazarus, and Delphi all provide visual form designers. Python, Rust, and Windows Batch provide additional ideas.</desc>
 <path class="svgline" d="M245 70 C360 70 370 200 420 225 M245 180 C355 180 365 215 420 235 M245 290 C360 290 370 255 420 250 M245 400 C360 400 370 285 420 265 M755 70 C640 70 630 200 580 225 M755 180 C645 180 635 215 580 235 M755 290 C640 290 630 255 580 250 M755 400 C640 400 630 285 580 265"/>
@@ -77,44 +79,65 @@ footer{border-top:1px solid var(--line);padding:22px 0 35px;color:var(--muted);f
 <text x="500" y="475" class="svgmuted" font-size="13" text-anchor="middle">Visual form designers are available in Visual Basic, PureBasic, Lazarus, and Delphi</text>
 </svg></div>
 <div class="influences">
+
 <article class="influence"><h3>Visual Basic — readable code</h3><p>Its simple, friendly code style is a reference for making everyday X programs easy to read.</p></article>
+
 <article class="influence"><h3>C — native control</h3><p>C is the language-design reference for direct system access and low-level control.</p></article>
+
 <article class="influence"><h3>PureBasic — concise GUI APIs</h3><p>Its short, direct window and control APIs are a reference for approachable GUI code.</p></article>
+
 <article class="influence"><h3>Lazarus — X IDE layout</h3><p>Lazarus is the main reference for the arrangement and workflow of the future X development environment.</p></article>
+
 <article class="influence"><h3>Delphi — RAD comparison</h3><p>Delphi is a separate comparison point for a complete IDE, component palette, property editor, and event workflow.</p></article>
+
 <article class="influence"><h3>Shared visual form design</h3><p>All four environments—Visual Basic, PureBasic, Lazarus, and Delphi—offer visual form-design tools. The shared workflow is a reference for the future X designer.</p></article>
+
 <article class="influence"><h3>Python — everyday simplicity</h3><p>Clear high-level APIs can make common tasks easier without making the language depend on a dynamic interpreter.</p></article>
+
 <article class="influence"><h3>Rust — careful resource handling</h3><p>Type safety, clear errors, and predictable resource ownership are important ideas to learn from.</p></article>
+
 <article class="influence"><h3>Windows Batch / CMD</h3><p>Short commands keep common file, folder, and program tasks direct.</p></article>
 </div>
 </section>
-<section id="size"><div class="kicker">03 · Speed and file size</div><h2>Small output comes from engineering choices</h2><p class="section-intro">We are not taking small executable size from one particular language. It depends on how the compiler, linker, and libraries work together.</p>
+<section id="size"><div class="kicker">03 · Speed and file size</div>
+<h2>Small output comes from engineering choices</h2><p class="section-intro">We are not taking small executable size from one particular language. It depends on how the compiler, linker, and libraries work together.</p>
 <div class="grid">
+
 <article class="card"><h3>Native compilation</h3><p>Programs are intended to run directly on the target system, without needing a separate language interpreter.</p></article>
+
 <article class="card"><h3>Modular runtime</h3><p>Only the library pieces used by a program should be included in its output.</p></article>
+
 <article class="card"><h3>Measure the result</h3><p>We need repeatable tests for executable size, startup time, and performance. Static linking alone does not guarantee a small file.</p></article>
 </div></section>
-<section id="syntax"><div class="kicker">04 · Code style</div><h2>A quick look at X syntax</h2><p class="section-intro">The current syntax reference uses UTF-8 .src files, braces for blocks, semicolons at the end of statements, and the function keyword. Parameters are explicitly typed; a function's return type is inferred from its <code>return</code> statements.</p>
-<div class="codegrid"><article class="card"><h3>A function</h3><pre>function Add(int left, int right) {
-    return left + right;
-}</pre></article><article class="card"><h3>A condition</h3><pre>if (ready) {
+<section id="syntax"><div class="kicker">04 · Code style</div>
+<h2>A quick look at X syntax</h2><p class="section-intro">The current syntax reference uses UTF-8 .src files, braces for blocks, semicolons at the end of statements, and the function keyword. Parameters are explicitly typed; a function's return type is inferred from its <code>return</code> statements.</p>
+<div class="codegrid">
+<article class="card"><h3>A function</h3>
+<div class="code-window"><div class="code-header">X · source<button class="copy-btn" type="button" aria-live="polite">Copy</button></div><pre tabindex="0"><code><span class="key">function</span> Add(<span class="key">int</span> left, <span class="key">int</span> right) {
+    <span class="key">return</span> left + right;
+}</code></pre></div></article>
+<article class="card"><h3>A condition</h3>
+<div class="code-window"><div class="code-header">X · source<button class="copy-btn" type="button" aria-live="polite">Copy</button></div><pre tabindex="0"><code><span class="key">if</span> (ready) {
     PrintLine "Ready";
-} else {
+} <span class="key">else</span> {
     PrintLine "Please wait";
-}</pre></article></div>
-<div class="card" style="margin-top:13px"><h3>A form description</h3><pre>Form MainForm {
+}</code></pre></div></article></div>
+<div class="card" style="margin-top:13px"><h3>A form description</h3>
+<div class="code-window"><div class="code-header">X · form design<button class="copy-btn" type="button" aria-live="polite">Copy</button></div><pre tabindex="0"><code><span class="key">Form</span> MainForm {
     Caption = "Customer List";
-    ClientWidth = 700;
-    ClientHeight = 450;
+    ClientWidth = <span class="value">700</span>;
+    ClientHeight = <span class="value">450</span>;
 
-    Button SaveButton {
+    <span class="key">Button</span> SaveButton {
         Caption = "Save";
         OnClick = HandleSave;
     }
-}</pre><p style="margin-top:12px">The .frm file describes the form; the matching .src file contains the code and event handlers. The visual designer and its full compiler integration are still being developed.</p></div>
+}</code></pre></div><p style="margin-top:12px">The .frm file describes the form; the matching .src file contains the code and event handlers. The visual designer and its full compiler integration are still being developed.</p></div>
 </section>
-<section id="compiler"><div class="kicker">05 · Current compiler</div><h2>What works in the public repository</h2><p class="section-intro">The current public code is an experimental C++17 frontend with a custom x64 backend. Its integrated Windows x64 path is:</p>
-<div class="card"><pre>Source text
+<section id="compiler"><div class="kicker">05 · Current compiler</div>
+<h2>What works in the public repository</h2><p class="section-intro">The current public code is an experimental C++17 frontend with a custom x64 backend. Its integrated Windows x64 path is:</p>
+<div class="card">
+<div class="code-window"><div class="code-header">pipeline<button class="copy-btn" type="button" aria-live="polite">Copy</button></div><pre tabindex="0"><code>Source text
     |
     v
 parse_source
@@ -132,57 +155,89 @@ AMD64 COFF objects + link plan
 Windows linker
     |
     v
-PE32+ executable</pre></div>
+PE32+ executable</code></pre></div></div>
 <p class="note">This is one part of the larger plan, not the finished language, runtime, standard library, IDE, or form designer.</p>
-<div class="card" style="margin-top:14px"><h3>From the command line</h3><p>The <code>xc</code> driver runs that whole path and hands the COFF objects to the Windows linker, producing a PE32+ executable in one step.</p><pre>xc hello.src -o hello.exe</pre><p>The process exit code is the value <code>Main</code> returns. A small standard library, a runtime, and language-level exceptions are still in development, so a program today computes and returns rather than printing or reading input.</p></div></section>
-<section id="status"><div class="kicker">06 · Progress</div><h2>Where the project stands</h2><p class="section-intro">The current compiler is an experimental C++17 frontend with a custom x64 backend. Recent work includes the typed conditional expression <code>condition ? when_true : when_false</code>, alongside the earlier short-circuit control-flow work.</p><div class="grid"><article class="card"><h3>Windows x64</h3><p>The integrated path emits AMD64 COFF objects and a deterministic link plan for PE32+ linking.</p></article><article class="card"><h3>Typed conditional expression</h3><p>A boolean condition selects between two numeric scalar arms; the result follows the existing numeric promotion rules.</p></article><article class="card"><h3>Control flow and lifetime</h3><p>The compiler models the two arms as alternative expression paths and combines their resulting lifetime-analysis states.</p></article></div><p><a href="docs/milestones/N114_EXPRESSION_CONTROL_FLOW_2026-11-27.md">Read the N114 expression control-flow milestone.</a> · <a href="docs/milestones/N115_TYPED_CONDITIONAL_EXPRESSION.md">Read the N115 typed conditional expression milestone.</a></p><table><thead><tr><th>Target</th><th>Current state</th></tr></thead><tbody><tr><td>Windows x64</td><td>The compiler emits AMD64 COFF objects and a link plan; the platform linker creates PE32+.</td></tr><tr><td>Linux x64</td><td>ELF64 components exist; a complete source-to-ELF compiler path is still in development.</td></tr><tr><td>x86-32</td><td>Planned; not implemented in the current backend.</td></tr><tr><td>macOS</td><td>Future target; Mach-O output is not implemented.</td></tr></tbody></table></section>
-<section id="community"><div class="kicker">07 · Join in</div><h2>What would you like from X?</h2><p class="section-intro">Tell us what you want to build, which features matter most, and what you would change in the languages you already use. Your ideas will help guide the next design decisions.</p><div class="actions"><a class="button" href="https://github.com/hadighmoradi/Project-X/discussions">Join the discussion</a><a class="button secondary" href="project-guide.html#architecture">Compiler architecture</a></div></section>
-
-<section class="fa" id="fa" lang="fa">
-<div class="hero" style="padding:20px 0 30px;grid-template-columns:1fr"><div><div class="eyebrow">معرفی زبان Project X</div><h1>نوشتن ساده.<br><span>اجرای Native.</span></h1><p class="lead">می‌خواهم نوشتن برنامه با X راحت باشد، خروجی Native بسازد و فایل اجرایی تا جای ممکن کم‌حجم بماند. در این صفحه از مسیر طراحی و وضعیت امروز پروژه می‌گوییم.</p></div></div>
-<div class="kicker">۰۱ · هدف‌ها</div><h2>از X چه می‌خواهیم؟</h2><p class="section-intro">می‌خواهیم برنامه‌نویسی روزمره ساده باشد، اما سرعت Native، حجم مناسب خروجی و کنترل منابع را هم از دست ندهیم.</p>
+<div class="card" style="margin-top:14px"><h3>From the command line</h3><p>The <code>xc</code> driver runs that whole path and hands the COFF objects to the Windows linker, producing a PE32+ executable in one step.</p>
+<div class="code-window"><div class="code-header">terminal<button class="copy-btn" type="button" aria-live="polite">Copy</button></div><pre tabindex="0"><code>xc hello.src -o hello.exe</code></pre></div><p>The process exit code is the value <code>Main</code> returns. A small standard library, a runtime, and language-level exceptions are still in development, so a program today computes and returns rather than printing or reading input.</p></div></section>
+<section id="status"><div class="kicker">06 · Progress</div>
+<h2>Where the project stands</h2><p class="section-intro">The current compiler is an experimental C++17 frontend with a custom x64 backend. Recent work includes the typed conditional expression <code>condition ? when_true : when_false</code>, alongside the earlier short-circuit control-flow work.</p><div class="grid">
+<article class="card"><h3>Windows x64</h3><p>The integrated path emits AMD64 COFF objects and a deterministic link plan for PE32+ linking.</p></article>
+<article class="card"><h3>Typed conditional expression</h3><p>A boolean condition selects between two numeric scalar arms; the result follows the existing numeric promotion rules.</p></article>
+<article class="card"><h3>Control flow and lifetime</h3><p>The compiler models the two arms as alternative expression paths and combines their resulting lifetime-analysis states.</p></article></div><p><a href="docs/milestones/N114_EXPRESSION_CONTROL_FLOW_2026-11-27.md">Read the N114 expression control-flow milestone.</a> · <a href="docs/milestones/N115_TYPED_CONDITIONAL_EXPRESSION.md">Read the N115 typed conditional expression milestone.</a></p><div class="table-wrap"><table><thead><tr><th>Target</th><th>Current state</th></tr></thead><tbody><tr><td>Windows x64</td><td>The compiler emits AMD64 COFF objects and a link plan; the platform linker creates PE32+.</td></tr><tr><td>Linux x64</td><td>ELF64 components exist; a complete source-to-ELF compiler path is still in development.</td></tr><tr><td>x86-32</td><td>Planned; not implemented in the current backend.</td></tr><tr><td>macOS</td><td>Future target; Mach-O output is not implemented.</td></tr></tbody></table></div></section>
+<section id="community"><div class="kicker">07 · Join in</div>
+<h2>What would you like from X?</h2><p class="section-intro">Tell us what you want to build, which features matter most, and what you would change in the languages you already use. Your ideas will help guide the next design decisions.</p><div class="actions"><a class="btn-primary" href="https://github.com/hadighmoradi/Project-X/discussions">Join the discussion</a><a class="btn-secondary" href="project-guide.html#architecture">Compiler architecture</a></div></section>
+<section class="fa" id="fa" lang="fa" dir="rtl">
+<div class="hero" style="padding:20px 0 30px;grid-template-columns:1fr"><div><div class="eyebrow">معرفی زبان Project X</div>
+<h2>نوشتن ساده.<br><span>اجرای Native.</span></h2><p class="lead">می‌خواهم نوشتن برنامه با X راحت باشد، خروجی Native بسازد و فایل اجرایی تا جای ممکن کم‌حجم بماند. در این صفحه از مسیر طراحی و وضعیت امروز پروژه می‌گوییم.</p></div></div>
+<div class="kicker">۰۱ · هدف‌ها</div>
+<h2>از X چه می‌خواهیم؟</h2><p class="section-intro">می‌خواهیم برنامه‌نویسی روزمره ساده باشد، اما سرعت Native، حجم مناسب خروجی و کنترل منابع را هم از دست ندهیم.</p>
 <div class="grid">
+
 <article class="card"><h3>کدنویسی ساده</h3><p>کد باید روشن و قابل فهم باشد. کارهای معمول نباید به دستورهای پیچیده نیاز داشته باشند.</p></article>
+
 <article class="card"><h3>اجرای Native</h3><p>برنامه‌ها به خروجی Native تبدیل می‌شوند و سرعت با برنامه‌های هم‌ارز C و C++ سنجیده خواهد شد.</p></article>
+
 <article class="card"><h3>فایل اجرایی کم‌حجم</h3><p>هر برنامه فقط باید بخش‌هایی از Runtime و کتابخانه‌ها را همراه داشته باشد که واقعاً استفاده می‌کند.</p></article>
 </div>
-<div class="kicker" style="margin-top:30px">۰۲ · الهام‌های طراحی</div><h2>از هر زبان چه چیزی یاد می‌گیریم؟</h2><p class="section-intro">هر زبان در بخشی خوب عمل می‌کند. می‌خواهیم نکته‌های مفید را یاد بگیریم و در عین حال، X زبان خودش باشد.</p>
+<div class="kicker" style="margin-top:30px">۰۲ · الهام‌های طراحی</div>
+<h2>از هر زبان چه چیزی یاد می‌گیریم؟</h2><p class="section-intro">هر زبان در بخشی خوب عمل می‌کند. می‌خواهیم نکته‌های مفید را یاد بگیریم و در عین حال، X زبان خودش باشد.</p>
 <div class="influences">
+
 <article class="influence"><h3>Visual Basic — خوانایی کد</h3><p>سادگی و خوانایی کد آن، مرجعی برای راحت‌بودن برنامه‌نویسی روزمره با X است.</p></article>
+
 <article class="influence"><h3>C — کنترل Native</h3><p>C مرجع طراحی زبان برای دسترسی مستقیم به سیستم و کنترل سطح پایین است.</p></article>
+
 <article class="influence"><h3>PureBasic — دستورهای کوتاه GUI</h3><p>دستورهای کوتاه ساخت پنجره و کنترل، الگویی برای ساده‌بودن کدهای GUI هستند.</p></article>
+
 <article class="influence"><h3>Lazarus — چیدمان IDE</h3><p>Lazarus مرجع اصلی ما برای چیدمان و روند کار محیط توسعهٔ آیندهٔ X است.</p></article>
+
 <article class="influence"><h3>Delphi — مقایسهٔ RAD</h3><p>Delphi نمونه‌ای جداگانه برای مقایسهٔ IDE کامل، پالت اجزا، ویرایش ویژگی‌ها و رویدادهاست.</p></article>
+
 <article class="influence"><h3>قابلیت مشترک طراحی فرم</h3><p>هر چهار محیط Visual Basic، PureBasic، Lazarus و Delphi ابزار طراحی بصری فرم دارند. روند مشترک آن‌ها مرجعی برای طراح آیندهٔ X است.</p></article>
+
 <article class="influence"><h3>Python — راحتی کارهای روزمره</h3><p>APIهای سطح‌بالا و روشن، بدون اینکه اجرای X به مفسر پویا وابسته باشد.</p></article>
+
 <article class="influence"><h3>Rust — مدیریت منابع</h3><p>توجه به نوع‌ها، خطاهای روشن و مالکیت قابل پیش‌بینی منابع.</p></article>
+
 <article class="influence"><h3>Windows Batch / CMD</h3><p>دستورهای کوتاه برای کارهای معمول فایل، پوشه و اجرای برنامه.</p></article>
 </div>
-<div class="kicker" style="margin-top:30px">۰۳ · سرعت و حجم</div><h2>خروجی کم‌حجم با انتخاب‌های مهندسی</h2><p class="section-intro">کم‌حجم بودن را از زبان خاصی کپی نمی‌کنیم. این موضوع به روش کار کامپایلر، linker و کتابخانه‌ها بستگی دارد.</p>
+<div class="kicker" style="margin-top:30px">۰۳ · سرعت و حجم</div>
+<h2>خروجی کم‌حجم با انتخاب‌های مهندسی</h2><p class="section-intro">کم‌حجم بودن را از زبان خاصی کپی نمی‌کنیم. این موضوع به روش کار کامپایلر، linker و کتابخانه‌ها بستگی دارد.</p>
 <div class="grid">
+
 <article class="card"><h3>کامپایل Native</h3><p>برنامه مستقیم روی سیستم مقصد اجرا شود و برای هر برنامه به مفسر جدا نیاز نباشد.</p></article>
+
 <article class="card"><h3>Runtime ماژولار</h3><p>فقط بخش‌هایی از کتابخانه وارد خروجی شوند که برنامه واقعاً استفاده می‌کند.</p></article>
+
 <article class="card"><h3>اندازه‌گیری واقعی</h3><p>حجم فایل، زمان شروع و سرعت اجرا باید با آزمون‌های تکرارپذیر سنجیده شوند. Static Linking به‌تنهایی کافی نیست.</p></article>
 </div>
-<div class="kicker" style="margin-top:30px">۰۴ · شکل کدنویسی</div><h2>یک نگاه به نحو X</h2><p class="section-intro">فایل سورس با پسوند .src و متن UTF-8 است. بلوک‌ها آکولاد دارند، هر دستور با سمی‌کالن تمام می‌شود و تابع با function تعریف می‌شود.</p>
-<div class="codegrid"><article class="card"><h3>تابع</h3><pre>function Add(int left, int right) {
-    return left + right;
-}</pre></article><article class="card"><h3>شرط</h3><pre>if (ready) {
+<div class="kicker" style="margin-top:30px">۰۴ · شکل کدنویسی</div>
+<h2>یک نگاه به نحو X</h2><p class="section-intro">فایل سورس با پسوند .src و متن UTF-8 است. بلوک‌ها آکولاد دارند، هر دستور با سمی‌کالن تمام می‌شود و تابع با function تعریف می‌شود.</p>
+<div class="codegrid">
+<article class="card"><h3>تابع</h3>
+<div class="code-window"><div class="code-header">X · source<button class="copy-btn" type="button" aria-live="polite">Copy</button></div><pre tabindex="0"><code><span class="key">function</span> Add(<span class="key">int</span> left, <span class="key">int</span> right) {
+    <span class="key">return</span> left + right;
+}</code></pre></div></article>
+<article class="card"><h3>شرط</h3>
+<div class="code-window"><div class="code-header">X · source<button class="copy-btn" type="button" aria-live="polite">Copy</button></div><pre tabindex="0"><code><span class="key">if</span> (ready) {
     PrintLine "آماده است";
-} else {
+} <span class="key">else</span> {
     PrintLine "لطفاً صبر کنید";
-}</pre></article></div>
-<div class="card" style="margin-top:13px"><h3>توصیف فرم</h3><pre>Form MainForm {
+}</code></pre></div></article></div>
+<div class="card" style="margin-top:13px"><h3>توصیف فرم</h3>
+<div class="code-window"><div class="code-header">X · form design<button class="copy-btn" type="button" aria-live="polite">Copy</button></div><pre tabindex="0"><code><span class="key">Form</span> MainForm {
     Caption = "فهرست مشتریان";
-    ClientWidth = 700;
-    ClientHeight = 450;
+    ClientWidth = <span class="value">700</span>;
+    ClientHeight = <span class="value">450</span>;
 
-    Button SaveButton {
+    <span class="key">Button</span> SaveButton {
         Caption = "ذخیره";
         OnClick = HandleSave;
     }
-}</pre><p style="margin-top:12px">فایل .frm ظاهر فرم را توصیف می‌کند و فایل .src کد برنامه و رویدادها را دارد. طراح بصری و اتصال کامل آن به کامپایلر هنوز در حال توسعه است.</p></div>
-<div class="kicker" style="margin-top:30px">۰۵ · کامپایلر فعلی</div><h2>مخزن عمومی امروز چه چیزی دارد؟</h2><p class="section-intro">کد فعلی، frontend آزمایشی C++17 و backend اختصاصی x64 است. مسیر یکپارچهٔ Windows x64 این‌گونه کار می‌کند:</p><div class="card"><pre dir="ltr">Source text
+}</code></pre></div><p style="margin-top:12px">فایل .frm ظاهر فرم را توصیف می‌کند و فایل .src کد برنامه و رویدادها را دارد. طراح بصری و اتصال کامل آن به کامپایلر هنوز در حال توسعه است.</p></div>
+<div class="kicker" style="margin-top:30px">۰۵ · کامپایلر فعلی</div>
+<h2>مخزن عمومی امروز چه چیزی دارد؟</h2><p class="section-intro">کد فعلی، frontend آزمایشی C++17 و backend اختصاصی x64 است. مسیر یکپارچهٔ Windows x64 این‌گونه کار می‌کند:</p><div class="card">
+<div class="code-window"><div class="code-header">pipeline<button class="copy-btn" type="button" aria-live="polite">Copy</button></div><pre tabindex="0"><code>Source text
     |
     v
 parse_source
@@ -200,11 +255,19 @@ AMD64 COFF objects + link plan
 Windows linker
     |
     v
-PE32+ executable</pre></div>
+PE32+ executable</code></pre></div></div>
 <p class="note">این فقط بخشی از مسیر بزرگ‌تر پروژه است؛ زبان کامل، Runtime، کتابخانهٔ استاندارد، IDE و Form Designer هنوز آماده نیستند.</p>
-<div class="kicker" style="margin-top:30px">۰۶ · پیشرفت پروژه</div><h2>الان کجا هستیم؟</h2><p class="section-intro">کامپایلر فعلی یک frontend آزمایشی با C++17 و backend اختصاصی x64 است. پیشرفت‌های اخیر شامل نمایش صریح مسیرهای کنترل جریان برای عبارت‌های کوتاه‌مدار و افزودن عبارت شرطی نوع‌دار <code>condition ? when_true : when_false</code> است.</p><div class="grid"><article class="card"><h3>Windows x64</h3><p>مسیر یکپارچه ماژول‌های AMD64 COFF و link plan برای ساخت PE32+ تولید می‌کند.</p></article><article class="card"><h3>عبارت شرطی نوع‌دار</h3><p>شرط باید Boolean و دو شاخهٔ نتیجه عددی scalar باشند؛ نوع نتیجه طبق قواعد ارتقای عددی موجود تعیین می‌شود.</p></article><article class="card"><h3>کنترل جریان و Lifetime</h3><p>دو شاخه به‌صورت مسیرهای جایگزین نمایش داده می‌شوند و تحلیل Lifetime وضعیت حاصل از آن‌ها را ادغام می‌کند.</p></article></div><p><a href="docs/milestones/N114_EXPRESSION_CONTROL_FLOW_2026-11-27_FA.md">توضیح milestone کنترل جریان Expression در N114</a> · <a href="docs/milestones/N115_TYPED_CONDITIONAL_EXPRESSION_FA.md">توضیح milestone عبارت شرطی نوع‌دار N115</a></p><div class="kicker" style="margin-top:30px">۰۷ · مشارکت</div><h2>شما از X چه انتظاری دارید؟</h2><p class="section-intro">بگویید با X دوست دارید چه برنامه‌ای بسازید، کدام قابلیت‌ها برایتان مهم‌ترند و در زبان‌هایی که استفاده می‌کنید چه چیزهایی را بهتر می‌کردید.</p><div class="actions"><a class="button" href="https://github.com/hadighmoradi/Project-X/discussions">ورود به گفت‌وگو</a><a class="button secondary" href="project-guide.html#persian-build">راهنمای پروژه</a><a class="button secondary" href="index.html#fa">صفحهٔ اصلی</a></div>
+<div class="kicker" style="margin-top:30px">۰۶ · پیشرفت پروژه</div>
+<h2>الان کجا هستیم؟</h2><p class="section-intro">کامپایلر فعلی یک frontend آزمایشی با C++17 و backend اختصاصی x64 است. پیشرفت‌های اخیر شامل نمایش صریح مسیرهای کنترل جریان برای عبارت‌های کوتاه‌مدار و افزودن عبارت شرطی نوع‌دار <code>condition ? when_true : when_false</code> است.</p><div class="grid">
+<article class="card"><h3>Windows x64</h3><p>مسیر یکپارچه ماژول‌های AMD64 COFF و link plan برای ساخت PE32+ تولید می‌کند.</p></article>
+<article class="card"><h3>عبارت شرطی نوع‌دار</h3><p>شرط باید Boolean و دو شاخهٔ نتیجه عددی scalar باشند؛ نوع نتیجه طبق قواعد ارتقای عددی موجود تعیین می‌شود.</p></article>
+<article class="card"><h3>کنترل جریان و Lifetime</h3><p>دو شاخه به‌صورت مسیرهای جایگزین نمایش داده می‌شوند و تحلیل Lifetime وضعیت حاصل از آن‌ها را ادغام می‌کند.</p></article></div><p><a href="docs/milestones/N114_EXPRESSION_CONTROL_FLOW_2026-11-27_FA.md">توضیح milestone کنترل جریان Expression در N114</a> · <a href="docs/milestones/N115_TYPED_CONDITIONAL_EXPRESSION_FA.md">توضیح milestone عبارت شرطی نوع‌دار N115</a></p><div class="kicker" style="margin-top:30px">۰۷ · مشارکت</div>
+<h2>شما از X چه انتظاری دارید؟</h2><p class="section-intro">بگویید با X دوست دارید چه برنامه‌ای بسازید، کدام قابلیت‌ها برایتان مهم‌ترند و در زبان‌هایی که استفاده می‌کنید چه چیزهایی را بهتر می‌کردید.</p><div class="actions"><a class="btn-primary" href="https://github.com/hadighmoradi/Project-X/discussions">ورود به گفت‌وگو</a><a class="btn-secondary" href="project-guide.html#persian-build">راهنمای پروژه</a><a class="btn-secondary" href="index.html#fa">صفحهٔ اصلی</a></div>
 </section>
 </main>
-<footer class="wrap"><span>Project X · Simple code, native programs, open ideas</span><a href="index.html">Back to the project home</a></footer>
+<footer class="wrap">
+  <span>Project X · Language design</span>
+  <nav class="footlinks" aria-label="Footer"><a href="index.html">Home</a><a href="project-guide.html">Guide</a><a href="language-design.html">Language</a><a href="https://github.com/hadighmoradi/Project-X">GitHub ↗</a><a href="https://github.com/rastikerdar/vazirmatn">Vazirmatn</a><a href="#top">Top ↑</a></nav>
+</footer>
 </body>
 </html>
