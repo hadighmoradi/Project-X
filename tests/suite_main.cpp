@@ -162,6 +162,8 @@ void run_n102_n107_allocator_hardening_tests(int& passed, int& failed);
 // N114 B13-B test entry point is declared with the other test functions above.
 #elif defined(XFRONTEND_SUITE_N115)
 // N115 test entry point is declared with the other test functions above.
+#elif defined(XFRONTEND_SUITE_EHABI)
+void run_exception_abi_tests(int& passed, int& failed);
 #elif defined(XFRONTEND_SUITE_PE64)
 void run_pe64_n44_tests(int& passed, int& failed);
 void run_pe64_n45_tests(int& passed, int& failed);
@@ -289,6 +291,8 @@ int main() {
     run_n114_b13b_expression_branch_anchor_tests(passed, failed);
 #elif defined(XFRONTEND_SUITE_N115)
     run_n115_typed_conditional_expression_tests(passed, failed);
+#elif defined(XFRONTEND_SUITE_EHABI)
+    run_exception_abi_tests(passed, failed);
 #elif defined(XFRONTEND_SUITE_PE64)
     run_pe64_n44_tests(passed, failed);
     run_pe64_n45_tests(passed, failed);
