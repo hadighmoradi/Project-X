@@ -22,6 +22,7 @@ void run_ownership_acceptance_matrix_tests(int& passed, int& failed);
 void run_ownership_lowering_tests(int& passed, int& failed);
 void run_drop_contract_tests(int& passed, int& failed);
 void run_drop_abi_tests(int& passed, int& failed);
+void run_exception_abi_tests(int& passed, int& failed);
 void run_target_abi_tests(int& passed, int& failed);
 void run_native_symbol_tests(int& passed, int& failed);
 void run_object_file_tests(int& passed, int& failed);
@@ -86,6 +87,7 @@ int main() {
     run_ownership_lowering_tests(passed, failed);
     run_drop_contract_tests(passed, failed);
     run_drop_abi_tests(passed, failed);
+    run_exception_abi_tests(passed, failed);
     run_target_abi_tests(passed, failed);
     run_native_symbol_tests(passed, failed);
     run_object_file_tests(passed, failed);
