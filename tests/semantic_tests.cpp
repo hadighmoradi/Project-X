@@ -153,6 +153,8 @@ void run_semantic_tests(int& passed, int& failed) {
         valid("function Main() { int count = 1; count = 2; }");
     }, passed, failed);
     semantic_case("A028_explicit_assignment_type_mismatch", [&] {
+        invalid("function F() { try {} catch (Exception err) { err = Exception(); } }", "XSEM0063");
+        invalid("function F() { try {} catch (Exception err) { err.Message = 1; } }", "XSEM0063");
         invalid("function Main() { int count = 1; count = \"two\"; }", "XSEM0014");
     }, passed, failed);
     semantic_case("A029_integer_promotes_to_float", [&] {
@@ -171,6 +173,13 @@ void run_semantic_tests(int& passed, int& failed) {
         invalid("function Main() { int value = 1; if (true) { int value = 2; } }", "XSEM0003");
     }, passed, failed);
     semantic_case("A034_sibling_blocks_have_independent_scopes", [&] {
+        valid("function F() { try { throw InvalidArgument(\"bad\"); } "
+              "catch (InvalidArgument err) { throw err; } catch (Exception err) { { throw; } } catch {} }");
+        invalid("function F() { try {} catch (Exception err) {} return err; }", "XSEM0008");
+        invalid("function F() { try {} catch (Exception err) {} catch (FileException ex) {} }", "XSEM0062");
+        invalid("function F() { try {} catch {} catch (Exception err) {} }", "XSEM0062");
+        invalid("function F() { try {} catch (FileException err) {} catch (fileException ex) {} }", "XSEM0062");
+        invalid("function F() { try {} catch (int err) {} }", "XSEM0060");
         valid("function Main() { if (true) { int local = 1; } if (true) { string local = \"x\"; } }");
     }, passed, failed);
     semantic_case("A035_nested_block_reads_parameter", [&] {
@@ -257,6 +266,10 @@ void run_semantic_tests(int& passed, int& failed) {
         invalid("function Main() { for item in [1, 2] { PrintLine item; } PrintLine item; }", "XSEM0008");
     }, passed, failed);
     semantic_case("A062_break_outside_loop", [&] {
+        invalid("function F() { throw 1; }", "XSEM0060");
+        invalid("function F() { try {} catch {} throw; }", "XSEM0061");
+        invalid("function F() { throw Exception(); return 1; }", "XSEM0064");
+        valid("function F(Exception ex) { try { throw ex; } catch { try { throw; } catch {} } }");
         invalid("function Main() { break; }", "XSEM0017");
     }, passed, failed);
     semantic_case("A063_continue_outside_loop", [&] {
