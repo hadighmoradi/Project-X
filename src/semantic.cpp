@@ -442,9 +442,10 @@ class AnalyzerImpl {
 public:
     explicit AnalyzerImpl(const CompilationUnit& unit,
                           const std::vector<const FunctionDeclaration*>* module_functions = nullptr,
-                          const ImportedModuleFunctionMap* imported_functions = nullptr)
+                          const ImportedModuleFunctionMap* imported_functions = nullptr,
+                          InferredBindingTypes* bindings = nullptr)
         : unit_(unit), module_functions_(module_functions),
-          imported_functions_(imported_functions) {
+          imported_functions_(imported_functions), bindings_(bindings) {
         collect_import_roots();
         collect_functions();
     }
@@ -460,6 +461,7 @@ private:
     const CompilationUnit& unit_;
     const std::vector<const FunctionDeclaration*>* module_functions_ = nullptr;
     const ImportedModuleFunctionMap* imported_functions_ = nullptr;
+    InferredBindingTypes* bindings_ = nullptr;
     SemanticResult result_;
     std::unordered_map<std::string, std::vector<FunctionSymbol>> functions_;
     std::unordered_set<std::string> import_roots_;
@@ -715,6 +717,7 @@ private:
                 } else {
                     declare_variable(scope, target.text, value_type, target.span,
                                      false, false, false);
+                    if (bindings_) (*bindings_)[&statement] = value_type;
                 }
             } else {
                 (void)analyze_expression(target, scope);
@@ -770,6 +773,8 @@ private:
                 const std::string sequence_type = analyze_expression(sequence, scope);
                 if (sequence.kind == ExprKind::Binary && sequence.text == "..") {
                     element_type = sequence_type.substr(6U, sequence_type.size() > 7U ? sequence_type.size() - 7U : 0U);
+                    if (bindings_ && is_integer_type_name(element_type))
+                        (*bindings_)[&statement] = element_type;
                 } else if (sequence.kind == ExprKind::List && !sequence.children.empty()) {
                     element_type = analyze_expression(*sequence.children[0], scope);
                 }
@@ -1402,7 +1407,7 @@ std::string semantic_function_signature(const FunctionDeclaration& function) {
     return signature_of_function(function);
 }
 
-SemanticResult analyze_program(const std::vector<ProgramFile>& files) {
+SemanticResult analyze_program(const std::vector<ProgramFile>& files, InferredBindingTypes* bindings) {
     SemanticResult combined;
     ModuleResolutionResult module_result = resolve_modules(files);
     combined.diagnostics = std::move(module_result.diagnostics);
@@ -1444,6 +1449,7 @@ SemanticResult analyze_program(const std::vector<ProgramFile>& files) {
     SemanticResult final_round;
     const std::size_t maximum_rounds = std::max<std::size_t>(1U, exported_function_count + 1U);
     for (std::size_t round = 0; round < maximum_rounds; ++round) {
+        if (bindings) bindings->clear();
         SemanticResult current_round;
         std::unordered_map<std::string,
             std::unordered_map<std::string, std::string>> inferred_by_module;
@@ -1453,7 +1459,7 @@ SemanticResult analyze_program(const std::vector<ProgramFile>& files) {
             const auto found = module_functions.find(module_key);
             const std::vector<const FunctionDeclaration*>* visible =
                 found == module_functions.end() ? nullptr : &found->second;
-            AnalyzerImpl analyzer(*file.unit, visible, &imported_functions);
+            AnalyzerImpl analyzer(*file.unit, visible, &imported_functions, bindings);
             SemanticResult one = analyzer.run();
             for (const auto& info : one.functions) {
                 if (!is_unknown(info.inferred_return_type)) {

@@ -4,6 +4,7 @@
 #include "xfrontend/native_program_pipeline.hpp"
 
 #include "xfrontend/module_resolver.hpp"
+#include "xfrontend/numeric_types.hpp"
 #include "xfrontend/semantic.hpp"
 
 #include <algorithm>
@@ -56,7 +57,74 @@ std::unique_ptr<Expression> clone_expression(const Expression* source) {
     return copy;
 }
 
-std::unique_ptr<Statement> clone_statement(const Statement* source) {
+std::unique_ptr<Statement> lower_integer_range(Statement& loop, const std::string& type) {
+    const SourceSpan span = loop.span;
+    const auto make_statement = [&](StatementKind kind) {
+        auto node = std::make_unique<Statement>();
+        node->kind = kind;
+        node->span = span;
+        return node;
+    };
+    const auto make_expression = [&](ExprKind kind, const std::string& text) {
+        auto node = std::make_unique<Expression>();
+        node->kind = kind;
+        node->text = text;
+        node->span = span;
+        return node;
+    };
+    const auto declare = [&](const std::string& name, std::unique_ptr<Expression> value) {
+        auto node = make_statement(StatementKind::VariableDeclaration);
+        node->name = name;
+        node->type_name = type;
+        node->expressions.push_back(std::move(value));
+        return node;
+    };
+
+    const std::string cursor = "#range.cursor";
+    const std::string limit = "#range.limit";
+    auto block = make_statement(StatementKind::Block);
+    auto& range = *loop.expressions.front();
+    auto& bounds = range.children;
+    const SourceSpan start_anchor{span.start, bounds[0]->span.end, span.source_id};
+    const SourceSpan end_anchor{bounds[1]->span.start, span.end, span.source_id};
+    block->statements.push_back(declare(cursor, std::move(bounds[0])));
+    block->statements.back()->span = start_anchor;
+    block->statements.push_back(declare(limit, std::move(bounds[1])));
+    block->statements.back()->span = end_anchor;
+
+    auto repeat = make_statement(StatementKind::While);
+    auto test = make_expression(ExprKind::Binary, "<");
+    test->children.push_back(make_expression(ExprKind::Identifier, cursor));
+    test->children.push_back(make_expression(ExprKind::Identifier, limit));
+    test->children[0]->span = start_anchor;
+    test->children[1]->span = end_anchor;
+    repeat->expressions.push_back(std::move(test));
+
+    auto body = make_statement(StatementKind::Block);
+    body->statements.push_back(declare(loop.name, make_expression(ExprKind::Identifier, cursor)));
+    body->statements.front()->expressions.front()->span = range.span;
+    const auto builtin = resolve_builtin_type(type);
+    const bool unsigned_cursor = builtin && is_unsigned_integer_type(*builtin);
+    auto one = make_expression(ExprKind::Literal, unsigned_cursor ? "1u8" : "1");
+    one->numeric_literal.emplace();
+    one->numeric_literal->spelling = one->text;
+    one->numeric_literal->integer_magnitude = 1U;
+    if (unsigned_cursor) one->numeric_literal->suffix = NumericLiteralSuffix::U8;
+    auto sum = make_expression(ExprKind::Binary, "+");
+    sum->children.push_back(make_expression(ExprKind::Identifier, cursor));
+    sum->children.push_back(std::move(one));
+    auto advance = make_statement(StatementKind::Assignment);
+    advance->operation = "=";
+    advance->expressions.push_back(make_expression(ExprKind::Identifier, cursor));
+    advance->expressions.push_back(std::move(sum));
+    body->statements.push_back(std::move(advance));
+    for (auto& child : loop.statements) body->statements.push_back(std::move(child));
+    repeat->statements.push_back(std::move(body));
+    block->statements.push_back(std::move(repeat));
+    return block;
+}
+
+std::unique_ptr<Statement> clone_statement(const Statement* source, const InferredBindingTypes& bindings) {
     if (source == nullptr) return nullptr;
     auto copy = std::make_unique<Statement>();
     copy->kind = source->kind;
@@ -68,12 +136,25 @@ std::unique_ptr<Statement> clone_statement(const Statement* source) {
     copy->expressions.reserve(source->expressions.size());
     for (const auto& expression : source->expressions) copy->expressions.push_back(clone_expression(expression.get()));
     copy->statements.reserve(source->statements.size());
-    for (const auto& statement : source->statements) copy->statements.push_back(clone_statement(statement.get()));
-    copy->else_branch = clone_statement(source->else_branch.get());
+    for (const auto& statement : source->statements)
+        copy->statements.push_back(clone_statement(statement.get(), bindings));
+    copy->else_branch = clone_statement(source->else_branch.get(), bindings);
+    const auto binding = bindings.find(source);
+    if (binding != bindings.end()) {
+        if (source->kind == StatementKind::ForEach)
+            return lower_integer_range(*copy, binding->second);
+        if (source->kind == StatementKind::Assignment) {
+            copy->kind = StatementKind::VariableDeclaration;
+            copy->name = copy->expressions.front()->text;
+            copy->type_name = binding->second;
+            copy->expressions.erase(copy->expressions.begin());
+        }
+    }
     return copy;
 }
 
-std::shared_ptr<CompilationUnit> clone_unit(const CompilationUnit& source) {
+std::shared_ptr<CompilationUnit> clone_unit(const CompilationUnit& source,
+                                            const InferredBindingTypes& bindings) {
     auto copy = std::make_shared<CompilationUnit>();
     copy->module_name = source.module_name;
     copy->imports = source.imports;
@@ -86,7 +167,7 @@ std::shared_ptr<CompilationUnit> clone_unit(const CompilationUnit& source) {
         item.generic_parameters = function.generic_parameters;
         item.return_type = function.return_type;
         item.has_body = function.has_body;
-        item.body = clone_statement(function.body.get());
+        item.body = clone_statement(function.body.get(), bindings);
         item.span = function.span;
         item.parameters.reserve(function.parameters.size());
         for (const auto& parameter : function.parameters) {
@@ -153,7 +234,8 @@ NativeProgramBuildResult compile_x64_coff_program(
     }
     if (!result.diagnostics.empty()) return result;
 
-    const SemanticResult semantic = analyze_program(semantic_files);
+    InferredBindingTypes bindings;
+    const SemanticResult semantic = analyze_program(semantic_files, &bindings);
     if (!semantic.succeeded()) {
         result.diagnostics = semantic.diagnostics;
         return result;
@@ -163,7 +245,7 @@ NativeProgramBuildResult compile_x64_coff_program(
     std::vector<NativeProgramModuleInput> resolved;
     resolved.reserve(modules.size());
     for (const auto& input : modules) {
-        auto unit = clone_unit(*input.unit);
+        auto unit = clone_unit(*input.unit, bindings);
         apply_inferred_return_types(*unit, semantic);
         resolved.push_back(NativeProgramModuleInput{input.display_name, std::move(unit)});
     }
