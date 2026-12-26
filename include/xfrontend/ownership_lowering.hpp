@@ -72,5 +72,6 @@ struct OwnershipLoweringResult {
 // OwnerReset becomes optional destruction + explicit empty-state restoration.
 // No native destructor invocation, exception cleanup, or LLVM IR is emitted.
 OwnershipLoweringResult lower_ownership_cleanup(const ControlFlowResult& control_flow);
+OwnershipLoweringResult lower_unwind_cleanup(const ControlFlowResult& control_flow);
 
 } // namespace xfrontend

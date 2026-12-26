@@ -9,7 +9,12 @@ set(CMAKE_CXX_STANDARD_REQUIRED ON)
 set(CMAKE_CXX_EXTENSIONS OFF)
 
 # Update this cumulative count whenever a milestone adds regression cases.
-set(XFRONTEND_TEST_INVENTORY_TOTAL 176558)
+set(XFRONTEND_TEST_INVENTORY_TOTAL 176566)
+
+if(WIN32 AND CMAKE_SIZEOF_VOID_P EQUAL 8)
+    add_library(x_win64_personality STATIC src/win64_personality.cpp src/win64_entry.cpp src/exception_abi.cpp)
+    target_include_directories(x_win64_personality PRIVATE include)
+endif()
 
 # Language-level type identity and numeric rules are kept in a dependency-light
 # library so compiler front-end layers can consume one shared contract.
@@ -37,6 +42,8 @@ add_library(xfrontend
     src/native_symbol.cpp
     src/native_object_emitter.cpp
     src/x64_codegen.cpp
+    src/win64_cleanup_codegen.cpp
+    src/win64_exception_codegen.cpp
     src/win64_unwind_codegen.cpp
     src/linear_scan_allocator.cpp
     src/native_register_analysis.cpp
@@ -519,6 +526,9 @@ endif()
 # the direct AMD64 backend and the platform linker. This is the only target that
 # takes arbitrary user source from the command line.
 add_executable(xc tools/xc.cpp)
+if(TARGET x_win64_personality)
+    add_dependencies(xc x_win64_personality)
+endif()
 target_link_libraries(xc PRIVATE xfrontend)
 if(MSVC)
     target_compile_options(xc PRIVATE /W4 /WX /utf-8 /permissive-)

@@ -2,6 +2,7 @@
 // SPDX-License-Identifier: GPL-3.0-or-later
 
 #include "xfrontend/control_flow.hpp"
+#include "xfrontend/native_cfg_bridge.hpp"
 #include "xfrontend/source_manager.hpp"
 #include "xfrontend/semantic.hpp"
 #include "test_report.hpp"
@@ -64,6 +65,101 @@ void valid(const std::string& source) {
 void invalid(const std::string& source) {
     const auto result = flow_result(source);
     flow_require(has_flow_code(result, "XFLOW0001"), "expected XFLOW0001 uninitialized-read diagnostic");
+}
+
+void check_exception_paths() {
+    using namespace xfrontend;
+    const auto parsed = parse_source(
+        "function Plain() returns int { return Fetch(); } "
+        "function Handled() returns int { try { return Fetch(); } catch { return 0; } } "
+        "function Partial() { try { Fetch(); } catch (InvalidArgument err) {} } "
+        "function Numeric(int divisor) returns int { return 8 / divisor; }");
+    flow_require(parsed.succeeded(), "exception path samples must parse");
+    const auto lowered = lower_control_flow_to_native_register_ir(parsed.unit);
+    flow_require(lowered.succeeded && lowered.functions.size() == 4U, "exception CFG must lower");
+    const auto& plain = lowered.functions[0];
+    const auto& handled = lowered.functions[1];
+    const auto& partial = lowered.functions[2];
+    flow_require(plain.exceptional_exit_block != InvalidFlowBlockId &&
+                 plain.register_ir.blocks.at(plain.exceptional_exit_block).successors.empty() &&
+                 plain.register_ir.blocks.at(plain.register_ir.entry_block).successors.size() == 2U,
+                 "a call must allow both normal completion and escape");
+    flow_require(handled.edges.size() > plain.edges.size() &&
+                 handled.exceptional_exit_block == InvalidFlowBlockId,
+                 "catch-all must add handler edges and consume the exceptional path");
+    flow_require(partial.exceptional_exit_block != InvalidFlowBlockId &&
+                 std::any_of(partial.edges.begin(), partial.edges.end(), [&](const FlowEdge& edge) {
+                     return edge.kind == FlowEdgeKind::ExceptionalExit &&
+                            edge.to_block_id == partial.exceptional_exit_block;
+                 }), "an unmatched typed catch must propagate");
+    flow_require(lowered.functions[3].exceptional_exit_block == InvalidFlowBlockId,
+                 "numeric traps must not introduce catchable edges");
+}
+
+void check_exception_cleanup() {
+    using namespace xfrontend;
+    const auto result = flow_result(
+        "function Probe(Exception err) { Unique[Device] outside; "
+        "try { Unique[Device] first; Unique[Device] second; { Unique[Device] inner; throw err; } } "
+        "catch { Unique[Device] local; throw; } }");
+    flow_require(result.succeeded(), "unwind example must analyze");
+    const auto& graph = result.functions.at(0);
+    auto current = graph.entry_block;
+    const auto follow = [&](FlowEdgeKind kind) {
+        const auto& source = graph.blocks.at(current);
+        flow_require(source.successors.size() == 1U, "throw path must have one successor");
+        const auto next = source.successors.front();
+        flow_require(std::any_of(graph.edges.begin(), graph.edges.end(), [&](const FlowEdge& edge) {
+            return edge.from_block_id == current && edge.to_block_id == next && edge.kind == kind;
+        }), "unexpected unwind destination");
+        current = next;
+    };
+    const auto cleanup = [&](const std::vector<std::string>& names) {
+        follow(FlowEdgeKind::CleanupLanding);
+        const auto& operations = graph.blocks.at(current).operations;
+        flow_require(operations.size() == names.size(), "cleanup crossed a scope boundary");
+        for (std::size_t index = 0; index < names.size(); ++index) {
+            flow_require(operations[index].kind == FlowOperationKind::OwnerDrop &&
+                         operations[index].conditional && operations[index].unwind_cleanup &&
+                         operations[index].name == names[index],
+                         "cleanup must drop active owners in reverse declaration order");
+        }
+    };
+    cleanup({"inner"});
+    cleanup({"second", "first"});
+    follow(FlowEdgeKind::Exceptional);
+    follow(FlowEdgeKind::CatchHandler);
+    cleanup({"local"});
+    cleanup({"outside"});
+    follow(FlowEdgeKind::ExceptionalExit);
+    flow_require(current == graph.exceptional_exit_block && current != graph.exit_block &&
+                 !graph.has_reachable_fallthrough, "rethrow must leave by the exceptional exit");
+
+    const auto init = flow_result(
+        "function Build() { Unique[Device] ready = Acquire(); Unique[Device] pending = Acquire(); }");
+    flow_require(init.succeeded(), "initializers must analyze");
+    const auto& build = init.functions.at(0);
+    const auto& exit = build.blocks.at(build.exceptional_exit_block);
+    flow_require(exit.predecessors.size() == 2U, "both calls must reach one exception exit");
+    std::size_t landings = 0U;
+    for (const auto& edge : build.edges) {
+        if (edge.kind != FlowEdgeKind::CleanupLanding) continue;
+        ++landings;
+        const auto& drops = build.blocks.at(edge.to_block_id).operations;
+        flow_require(drops.size() == 1U && drops.front().name == "ready" &&
+                     drops.front().ownership_before == FlowOwnershipState::Live &&
+                     drops.front().unwind_cleanup,
+                     "a failed initializer must only unwind previously established owners");
+    }
+    flow_require(landings == 1U, "the first initializer has no resource to unwind");
+    std::size_t lexical_drops = 0U;
+    for (const auto& block : build.blocks) {
+        for (const auto& operation : block.operations) {
+            if (operation.kind == FlowOperationKind::OwnerDrop && !operation.unwind_cleanup)
+                ++lexical_drops;
+        }
+    }
+    flow_require(lexical_drops == 2U, "normal completion keeps its lexical owner drops");
 }
 
 } // namespace
@@ -141,6 +237,8 @@ void run_control_flow_tests(int& passed, int& failed) {
         valid("function Read(bool flag) returns int { int value; if (flag) { value = 6; } else { return 0; } return value; }");
     }, passed, failed);
     flow_case("F022_return_terminates_current_path", [&] {
+        check_exception_paths();
+        check_exception_cleanup();
         valid("function F(Exception err) returns int { throw err; }");
         valid("function F() returns int { try { return Fetch(); } catch { return 0; } }");
         const auto nested = flow_result(

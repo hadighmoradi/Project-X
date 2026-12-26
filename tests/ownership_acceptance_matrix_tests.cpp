@@ -68,7 +68,8 @@ FlowVariableId accept_variable_id(const ControlFlowGraph& graph, const std::stri
 const FlowOperation* accept_drop(const ControlFlowGraph& graph, FlowVariableId id) {
     for (auto block = graph.blocks.rbegin(); block != graph.blocks.rend(); ++block) {
         for (auto operation = block->operations.rbegin(); operation != block->operations.rend(); ++operation) {
-            if (operation->kind == FlowOperationKind::OwnerDrop && operation->variable_id == id)
+            if (operation->kind == FlowOperationKind::OwnerDrop && !operation->unwind_cleanup &&
+                operation->variable_id == id)
                 return &*operation;
         }
     }
@@ -79,7 +80,7 @@ int accept_count(const ControlFlowGraph& graph, FlowOperationKind kind) {
     int result = 0;
     for (const auto& block : graph.blocks)
         for (const auto& operation : block.operations)
-            if (operation.kind == kind) ++result;
+            if (operation.kind == kind && !operation.unwind_cleanup) ++result;
     return result;
 }
 
@@ -87,7 +88,7 @@ int accept_count_for(const ControlFlowGraph& graph, FlowOperationKind kind, Flow
     int result = 0;
     for (const auto& block : graph.blocks)
         for (const auto& operation : block.operations)
-            if (operation.kind == kind && operation.variable_id == id) ++result;
+            if (operation.kind == kind && !operation.unwind_cleanup && operation.variable_id == id) ++result;
     return result;
 }
 
@@ -95,7 +96,8 @@ std::vector<std::string> accept_drop_order(const ControlFlowGraph& graph) {
     std::vector<std::string> result;
     for (const auto& block : graph.blocks)
         for (const auto& operation : block.operations)
-            if (operation.kind == FlowOperationKind::OwnerDrop) result.push_back(operation.name);
+            if (operation.kind == FlowOperationKind::OwnerDrop && !operation.unwind_cleanup)
+                result.push_back(operation.name);
     return result;
 }
 
@@ -150,10 +152,12 @@ bool accept_returns_cleanup_before_terminator(const ControlFlowGraph& graph) {
         if (return_index == block.operations.size()) continue;
         bool drop_before = false;
         for (std::size_t index = 0; index < return_index; ++index)
-            if (block.operations[index].kind == FlowOperationKind::OwnerDrop) drop_before = true;
+            if (block.operations[index].kind == FlowOperationKind::OwnerDrop &&
+                !block.operations[index].unwind_cleanup) drop_before = true;
         if (!drop_before) return false;
         for (std::size_t index = return_index + 1U; index < block.operations.size(); ++index)
-            if (block.operations[index].kind == FlowOperationKind::OwnerDrop) return false;
+            if (block.operations[index].kind == FlowOperationKind::OwnerDrop &&
+                !block.operations[index].unwind_cleanup) return false;
     }
     return found_return;
 }

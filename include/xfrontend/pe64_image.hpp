@@ -7,6 +7,7 @@
 
 #include <cstddef>
 #include <cstdint>
+#include <optional>
 #include <string>
 #include <vector>
 
@@ -75,6 +76,7 @@ struct Pe64FunctionUnwind {
     std::uint8_t prolog_size = 0U;
     // The writer sorts codes by descending CodeOffset as required by x64 UNWIND_INFO.
     std::vector<Pe64UnwindCode> codes;
+    std::optional<std::size_t> exception_handler_text_offset = std::nullopt;
 };
 
 struct Pe64ExecutableSpec {
