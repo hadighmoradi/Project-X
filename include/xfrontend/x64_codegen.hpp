@@ -30,6 +30,7 @@ struct X64ExternalFunctionSignature {
 };
 
 struct X64CodegenOptions {
+    bool emit_win64_exception_handler = false;
     std::string object_id = "x64-native-object";
     ObjectFileDescriptor target = make_coff_x86_64_object_target();
     std::vector<X64ExternalFunctionSignature> imported_functions;

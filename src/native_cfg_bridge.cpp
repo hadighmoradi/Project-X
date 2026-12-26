@@ -84,6 +84,7 @@ NativeRegisterFlowLoweringResult lower_control_flow_to_native_register_ir(
         lowered.control_statements = graph.control_statements;
         lowered.edges = graph.edges;
         lowered.expression_controls = graph.expression_controls;
+        lowered.exceptional_exit_block = graph.exceptional_exit_block;
         lowered.register_ir.entry_block = static_cast<NativeRegisterBlockId>(graph.entry_block);
         if (graph.blocks.empty() ||
             graph.blocks.size() > static_cast<std::size_t>(std::numeric_limits<NativeRegisterBlockId>::max())) {

@@ -22,6 +22,7 @@ using xfrontend::ControlFlowResult;
 using xfrontend::DropContractResolutionResult;
 using xfrontend::DropFailureMode;
 using xfrontend::DropFailurePolicy;
+using xfrontend::DropInvocation;
 using xfrontend::DropInvocationKind;
 using xfrontend::DropRoutineContract;
 using xfrontend::DropRoutineKind;
@@ -139,6 +140,13 @@ int invocation_count(const DropContractResolutionResult& result) {
     return count;
 }
 
+const DropInvocation& first_invocation(const DropContractResolutionResult& result) {
+    for (const auto& function : result.functions)
+        for (const auto& block : function.blocks)
+            if (!block.invocations.empty()) return block.invocations.front();
+    throw std::runtime_error("N18 fixture did not produce a drop invocation");
+}
+
 int destroy_action_count(const OwnershipLoweringResult& lowered) {
     int count = 0;
     for (const auto& function : lowered.functions)
@@ -183,7 +191,7 @@ void run_drop_contract_tests(int& passed, int& failed) {
                     const auto resolved = xfrontend::resolve_ownership_drop_contracts(lowered, {contract});
                     drop_require(resolved.succeeded(), "case-insensitive resource type contract should resolve");
                     drop_require(invocation_count(resolved) == 1, "one cleanup invocation should be resolved");
-                    const auto& invocation = resolved.functions.front().blocks.front().invocations.front();
+                    const auto& invocation = first_invocation(resolved);
                     drop_require(invocation.owner_type == type, "resolved invocation must retain declared owner wrapper type");
                     drop_require(invocation.resource_type == payload_type(type),
                                  "cleanup contract must resolve against the wrapped resource payload type");
@@ -274,7 +282,7 @@ void run_drop_contract_tests(int& passed, int& failed) {
                         drop_require(has_code(resolved, "XDROP0011"), "missing explicit failure-policy diagnostic");
                     } else {
                         drop_require(resolved.succeeded(), "explicitly supported cleanup failure policy should resolve");
-                        const auto& invocation = resolved.functions.front().blocks.front().invocations.front();
+                        const auto& invocation = first_invocation(resolved);
                         if (mode_case == 1 || mode_case == 4) {
                             drop_require(invocation.terminate_if_failed, "termination policy must be attached to invocation");
                             drop_require(invocation.failure_mode == DropFailureMode::MayFail,

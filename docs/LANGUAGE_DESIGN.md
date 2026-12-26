@@ -11,7 +11,11 @@ X is still being built. This page explains the direction and the ideas that have
 
 **D-EH-NUMTRAP-001 (approved 2026-12-26).** In version 1, runtime integer division by zero, signed minimum divided by −1 and invalid shift counts fail fast. They do not produce a catchable `ArithmeticError`. A statically diagnosed error such as `7 / 0` remains a compile error. Existing x64 trap guards are not a runtime diagnostic service.
 
-The front end recognizes `try { ... } catch (InvalidArgument err) { ... } catch { ... }`. Typed handlers run from specific to general, and a catch-all must be last. A catch binding is borrowed and read-only. Use `throw expression;` for an exception value and `throw;` inside a handler to rethrow the current exception. Type checking currently covers the standard exception types. Native dispatch and stack unwinding are pending: `xc` rejects these statements with `XN48C002F` before emitting an executable.
+Control-flow analysis conservatively treats calls as potentially throwing. A failed call bypasses the rest of the expression and any assignment of its result. On the way to a handler, only scopes being exited are cleaned up, innermost first. Within each scope, owners are visited in reverse declaration order and only live resources are destroyed. Rethrows and unmatched exceptions continue to the next enclosing handler or to a distinct exceptional function exit. These paths describe the compiler's analysis, not native execution.
+
+The front end recognizes `try { ... } catch (InvalidArgument err) { ... } catch { ... }`. Typed handlers run from specific to general, and a catch-all must be last. A catch binding is borrowed and read-only. Use `throw expression;` for an exception value and `throw;` inside a handler to rethrow the current exception. Type checking currently covers the standard exception types.
+
+On Win64, `xc` can now throw and catch standard exceptions in simple parameterless `int` or `void` functions. Typed selection, propagation across calls and rethrow work in native executables. Unhandled exceptions print their type and message to stderr and exit with code `70`. Reading a catch binding and automatically cleaning up local resources are still unsupported in this path. Forms outside the [native subset](WIN64_CLEANUP_PADS.md) report `XN48C002F`.
 
 ## What matters most
 

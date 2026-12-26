@@ -2,8 +2,12 @@
 // SPDX-License-Identifier: GPL-3.0-or-later
 
 #include "xfrontend/exception_abi.hpp"
+#include "xfrontend/win64_cleanup_codegen.hpp"
+#include "xfrontend/pe64_image.hpp"
+#include "xfrontend/x64_codegen.hpp"
 #include "test_report.hpp"
 
+#include <algorithm>
 #include <chrono>
 #include <cstddef>
 #include <cstdint>
@@ -401,6 +405,181 @@ void test_emergency_and_readers(int& passed, int& failed) {
     }, passed, failed);
 }
 
+void test_cleanup_codegen(int& passed, int& failed) {
+    const std::vector<DropRoutineContract> contracts{
+        {"Device", DropRoutineKind::Destructor, "Destroy"},
+        {"Buffer", DropRoutineKind::Destructor, "Destroy"}};
+    std::vector<DropCallableSymbol> symbols;
+    for (const auto& contract : contracts) {
+        DropCallableSymbol symbol;
+        symbol.linkage = DropSymbolLinkage::External;
+        symbol.name = contract.routine_name;
+        symbol.symbol_id = symbol.linkage_name = "drop_" + contract.resource_type;
+        symbol.receiver_type = symbol.resource_type = contract.resource_type;
+        symbols.push_back(symbol);
+    }
+    const auto compile = [&](const std::string& body) {
+        const auto parsed = parse_source("module Test; function Fail(take Unique[Device] outer, "
+            "take Unique[Buffer] inner, Exception err) { " + body + " }");
+        require(parsed.succeeded(), "cleanup program must parse");
+        const auto result = compile_win64_cleanup_pads(parsed.unit, contracts, symbols);
+        require(result.succeeded(), result.diagnostics.empty() ? "empty cleanup object" :
+                result.diagnostics.front().code + ": " + result.diagnostics.front().message);
+        return result;
+    };
+    const auto calls = [](const Win64CleanupObject& result, const Win64CleanupPad& pad) {
+        const auto binary = read_binary_object(result.bytes);
+        require(binary.succeeded(), "cleanup COFF must round-trip");
+        const auto& object = binary.object_file;
+        const auto symbol = std::find_if(object.symbols.begin(), object.symbols.end(),
+            [&](const auto& item) { return item.defined && item.name == pad.link_name; });
+        require(symbol != object.symbols.end(), "missing landing-pad symbol");
+        const auto section = std::find_if(object.sections.begin(), object.sections.end(),
+            [&](const auto& item) { return item.id == symbol->section_id; });
+        require(section != object.sections.end(), "missing landing-pad section");
+        const auto& bytes = section->contents;
+        std::vector<std::string> names;
+        std::size_t previous = 0;
+        for (const auto& relocation : object.relocations) {
+            if (relocation.section_id != section->id) continue;
+            require(relocation.kind == ObjectRelocationKind::CoffRelative32 &&
+                    relocation.offset > previous && relocation.offset + 4U <= bytes.size() &&
+                    bytes[relocation.offset - 1U] == 0xe8, "expected ordered rel32 calls");
+            previous = relocation.offset;
+            names.push_back(relocation.target_symbol);
+        }
+        require(previous + 6U == bytes.size() && bytes.at(previous + 4U) == 0x0f &&
+                bytes.at(previous + 5U) == 0x0b, "unexpected return from runtime must trap");
+        return names;
+    };
+    exception_case("EHCG01_reverse_drop_before_resume", [&] {
+        const auto result = compile("throw err;");
+        require(result.pads.size() == 1U && result.pads.front().escapes_function &&
+                calls(result, result.pads.front()) == std::vector<std::string>{
+                    "drop_Buffer", "drop_Device", "__x_eh_resume"}, "wrong destructor order");
+    }, passed, failed);
+    exception_case("EHCG02_nested_transfer", [&] {
+        const auto result = compile("{ Unique[Device] local = outer.Take(); throw err; }");
+        require(result.pads.size() == 2U && calls(result, result.pads.back()) ==
+            std::vector<std::string>{"drop_Device", "drop_Buffer", "__x_eh_resume"},
+            "inner local must be destroyed before the remaining parameter, exactly once");
+    }, passed, failed);
+    exception_case("EHCG03_local_dispatch_then_rethrow", [&] {
+        const auto result = compile("try { throw err; } catch { throw; }");
+        require(result.pads.size() == 2U && !result.pads.front().escapes_function &&
+                calls(result, result.pads.front()) == std::vector<std::string>{"__x_eh_dispatch"} &&
+                calls(result, result.pads.back()) == std::vector<std::string>{
+                    "drop_Buffer", "drop_Device", "__x_eh_resume"}, "cleanup crossed a handler");
+    }, passed, failed);
+    exception_case("EHCG04_missing_destructor_rejected", [&] {
+        const auto parsed = parse_source("module Test; function Fail(take Unique[Device] owner, "
+                                         "Exception err) { throw err; }");
+        require(parsed.succeeded(), "negative example must parse");
+        const auto result = compile_win64_cleanup_pads(parsed.unit, contracts, {});
+        require(!result.succeeded() && result.bytes.empty() && result.pads.empty() &&
+                !result.diagnostics.empty() && result.diagnostics.front().code == "XABI0001",
+                "missing symbol must reject the entire cleanup object");
+    }, passed, failed);
+}
+
+void test_win64_personality(int& passed, int& failed) {
+    exception_case("EHW01_handler_rva_and_alignment", [&] {
+        Pe64ExecutableSpec spec;
+        spec.text.resize(64U, 0xc3);
+        spec.function_unwind = {
+            {32U, 48U, 0U, {}},
+            {16U, 32U, 5U, {{1U, Pe64UnwindOperation::PushNonVol, 3U},
+                             {5U, Pe64UnwindOperation::AllocSmall, 32U}}, 0U},
+            {0U, 16U, 4U, {{4U, Pe64UnwindOperation::AllocSmall, 40U}}, 48U}};
+        const auto result = write_pe64_executable_image(spec);
+        require(result.succeeded(), "PE with two handlers and a plain frame must serialize");
+        const auto& image = result.image;
+        const auto offset = [&](const std::string& name) {
+            for (const auto& section : image.sections)
+                if (section.name == name) return section.raw_offset;
+            throw std::runtime_error("missing " + name);
+        };
+        const auto word = [&](std::size_t position) {
+            std::uint32_t value = 0U;
+            for (unsigned index = 0; index < 4; ++index)
+                value |= static_cast<std::uint32_t>(image.bytes.at(position + index)) << (8U * index);
+            return value;
+        };
+        const auto pdata = offset(".pdata");
+        const auto xdata = offset(".xdata");
+        require(image.exception_directory_size == 36U &&
+                word(pdata + 8U) == image.xdata_rva &&
+                word(pdata + 20U) == image.xdata_rva + 12U &&
+                word(pdata + 32U) == image.xdata_rva + 24U, "incorrect unwind offsets");
+        require(image.bytes.at(xdata) == 9U && image.bytes.at(xdata + 2U) == 1U &&
+                word(xdata + 8U) == 0x1030U && image.bytes.at(xdata + 12U) == 9U &&
+                word(xdata + 20U) == 0x1000U && word(xdata + 24U) == 1U,
+                "wrong EHANDLER flags, slot padding, handler RVA or plain frame");
+    }, passed, failed);
+    exception_case("EHW02_handler_outside_text", [&] {
+        Pe64ExecutableSpec spec;
+        spec.text = {0xc3};
+        spec.function_unwind = {{0U, 1U, 0U, {}, 1U}};
+        const auto result = write_pe64_executable_image(spec);
+        require(!result.succeeded() && !result.diagnostics.empty() &&
+                result.diagnostics.front().code == "XPE0038" && result.image.bytes.empty(),
+                "one-past-end handler must be rejected");
+    }, passed, failed);
+    exception_case("EHW03_coff_handler_relocations", [&] {
+        const auto source = parse_source("module Test; public function Run() returns int { return 42; } "
+                                         "public function Other() returns int { return 7; }");
+        require(source.succeeded(), "personality sample must parse");
+        for (const bool enabled : {false, true}) {
+            X64CodegenOptions options{"handler", make_coff_x86_64_object_target()};
+            options.emit_win64_exception_handler = enabled;
+            const auto compiled = compile_x64_coff_object(source.unit, options);
+            require(compiled.succeeded(), "failed to emit handler fixture");
+            const auto binary = read_binary_object(compiled.object_bytes);
+            require(binary.succeeded(), "handler COFF failed to round-trip");
+            const auto& object = binary.object_file;
+            std::size_t records = 0;
+            for (const auto& section : object.sections) {
+                if (section.name.find(".xdata") != 0U) continue;
+                ++records;
+                const auto& data = section.contents;
+                const auto aligned = 4U + ((data.at(2) + 1U) / 2U) * 4U;
+                require(data.at(0) == (enabled ? 9U : 1U) &&
+                        data.size() == aligned + (enabled ? 8U : 0U), "bad COFF handler size");
+                if (enabled) {
+                    for (auto offset = aligned + 4U; offset < data.size(); ++offset)
+                        require(data.at(offset) == 0U, "registered frame without clauses needs an empty marker");
+                }
+                std::size_t handlers = 0U;
+                for (const auto& relocation : object.relocations) {
+                    if (relocation.section_id != section.id) continue;
+                    ++handlers;
+                    require(relocation.kind == ObjectRelocationKind::CoffAddr32NB &&
+                            relocation.offset == aligned && relocation.target_symbol == "__x_eh_personality",
+                            "handler must use the image-relative personality relocation");
+                }
+                require(handlers == (enabled ? 1U : 0U), "missing or duplicate handler");
+            }
+            require(records == 2U, "expected one record per function");
+        }
+    }, passed, failed);
+    exception_case("EHW04_reject_invalid_handler_records", [&] {
+        const auto source = parse_source("module Test; public function Run() {}");
+        require(source.succeeded(), "invalid record fixture must parse");
+        NativeFunctionCodeArtifact artifact;
+        artifact.function_index = 0U;
+        artifact.code = {0xc3};
+        artifact.win64_exception_handler = true;
+        for (const auto& data : std::vector<std::vector<std::uint8_t>>{
+                 {}, {1, 0, 1, 0}, {9, 0, 0, 0}, {1, 0, 0, 0, 0, 0, 0, 0}}) {
+            artifact.win64_unwind_info = data;
+            const auto result = emit_native_object_sections(source.unit, {artifact}, {},
+                NativeObjectEmissionOptions{"bad", make_coff_x86_64_object_target()});
+            require(!result.succeeded() && result.diagnostics.front().code == "XNOBJ001A",
+                    "malformed or pre-extended unwind record must be rejected");
+        }
+    }, passed, failed);
+}
+
 }  // namespace
 
 void run_exception_abi_tests(int& passed, int& failed) {
@@ -409,4 +588,6 @@ void run_exception_abi_tests(int& passed, int& failed) {
     test_catch_matching(passed, failed);
     test_layout(passed, failed);
     test_emergency_and_readers(passed, failed);
+    test_cleanup_codegen(passed, failed);
+    test_win64_personality(passed, failed);
 }

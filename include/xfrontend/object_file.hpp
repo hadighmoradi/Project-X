@@ -121,6 +121,7 @@ struct StaticArchive {
 struct ObjectLinkOptions {
     bool extract_archive_members = true;
     bool allow_unresolved_weak = true;
+    bool defer_win64_eh_runtime = false;
 };
 
 struct ObjectSymbolResolution {

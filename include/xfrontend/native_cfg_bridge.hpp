@@ -32,6 +32,7 @@ struct NativeRegisterFlowFunction {
     std::vector<FlowControlStatement> control_statements;
     std::vector<FlowEdge> edges;
     std::vector<FlowExpressionControl> expression_controls;
+    FlowBlockId exceptional_exit_block = InvalidFlowBlockId;
 };
 
 struct NativeRegisterFlowLoweringResult {
