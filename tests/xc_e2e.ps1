@@ -138,6 +138,78 @@ function Main() {
 "@
 Test-Compile-Run "inferred-multi-module" @("InfMath.src", "InfApp.src") 42
 
+# 3b2. A program file may omit `module`; the file name becomes its module name.
+Write-Src "Greeter.src" @"
+public function Answer() {
+    return 42;
+}
+"@
+Write-Src "nomod.src" @"
+import Greeter;
+function Main() {
+    return Greeter.Answer();
+}
+"@
+Test-Compile-Run "no-module-declaration" @("Greeter.src", "nomod.src") 42
+
+Write-Src "AutoVar.src" "function Main() { n = 40; N = n + 2; return n; }"
+Test-Compile-Run "auto-local" @("AutoVar.src") 42
+$linkPath = (Get-Command link.exe).Source
+$linked = Invoke-Native $Xc "AutoVar.src --linker `"$linkPath`" -o `"with spaces.exe`"" $Work
+if ($linked.Exit -eq 0) {
+    $program = Invoke-Native (Join-Path $Work "with spaces.exe") "" $Work
+    Add-Result "linker-and-output-paths" ($program.Exit -eq 42) ("program exit {0}, expected 42" -f $program.Exit)
+} else {
+    Add-Result "linker-and-output-paths" $false ($linked.Err + $linked.Out)
+}
+Write-Src "AutoImport.src" "import Greeter; function Main() { n = Greeter.Answer(); return n; }"
+Test-Compile-Run "auto-import" @("AutoImport.src", "Greeter.src") 42
+Write-Src "AutoFloat.src" "function Main() { n = 1.5; n = n + 0.5; if (n == 2.0) { return 42; } return 0; }"
+Test-Compile-Run "auto-float" @("AutoFloat.src") 42
+Write-Src "AutoBad.src" "function Main() { n = 1; n = true; return n; }"
+Test-Compile-Fails "auto-type-mismatch" "AutoBad.src" "XSEM0014"
+Write-Src "RangeSum.src" "function Main() { int total = 0; for i in 1..6 { total = total + i; } return total; }"
+Test-Compile-Run "range-sum" @("RangeSum.src") 15
+Write-Src "RangeFlow.src" @"
+function Main() {
+    total = 0;
+    i = 7;
+    stop = 6;
+    for i in 1..stop {
+        stop = 1;
+        if (i == 2) { continue; }
+        if (i == 5) { break; }
+        total = total + i;
+    }
+    return total + i;
+}
+"@
+Test-Compile-Run "range-flow" @("RangeFlow.src") 15
+Write-Src "RangeNest.src" @"
+function Main() {
+    s = 0;
+    for i in 2..2 { return 1; }
+    for i in 3..1 { return 2; }
+    for i in 1..4 {
+        for j in 0..i { s = s + i; }
+    }
+    return s;
+}
+"@
+Test-Compile-Run "range-nested" @("RangeNest.src") 14
+Write-Src "RangeFloat.src" "function Main() { for i in 1.0..3.0 { return 1; } return 0; }"
+Test-Compile-Fails "range-float-unsupported" "RangeFloat.src" "XN48C002E"
+
+Write-Src "bad-name.src" "function Main() { return 1; }"
+$c = Invoke-Native $Xc "`"bad-name.src`" -o `"bad-name.exe`"" $Work
+Add-Result "no-module-invalid-filename" (($c.Exit -eq 1) -and (($c.Err + $c.Out) -match "XC0006")) ("xc exit {0}, XC0006 expected" -f $c.Exit)
+Write-Src "FoR.src" "function Main() { return 1; }"
+Test-Compile-Fails "reserved-module-name" "FoR.src" "XC0006"
+Write-Src "FoR.src" "module ExplicitName; function Main() { return 7; }"
+Test-Compile-Run "explicit-module-override" @("FoR.src") 7
+Write-Src "RangeSigned.src" "function Main() { total = 0; for number in -2..3 { total = total + number * number; } return total; }"
+Test-Compile-Run "range-signed" @("RangeSigned.src") 10
+
 # 3c. Floating-point division with non-constant operands.
 Write-Src "fdiv.src" @"
 module FDiv;

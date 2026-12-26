@@ -18,6 +18,7 @@
 //   -h, --help         Show this help
 //   --version          Show compiler version
 
+#include "xfrontend/lexer.hpp"
 #include "xfrontend/parser.hpp"
 #include "xfrontend/native_program_pipeline.hpp"
 #include "xfrontend/system_linker.hpp"
@@ -147,6 +148,22 @@ int main(int argc, char** argv) {
             for (const auto& diagnostic : parsed.diagnostics) report(path, diagnostic);
             continue;
         }
+        // A program file may omit `module Name;` (syntax spec: `function Main()`
+        // stands alone). Its module name is then the file name without extension,
+        // so other files can still `import` it by that name.
+        if (parsed.unit.module_name.empty()) {
+            const std::string stem = stem_of(path);
+            const auto name = xfrontend::lex_source(stem);
+            if (!name.succeeded() || name.tokens.size() != 2U ||
+                name.tokens.front().kind != xfrontend::TokenKind::Identifier ||
+                name.tokens.front().lexeme != stem) {
+                std::cerr << path << ":1:1: error XC0006: file has no 'module' declaration and its name '"
+                          << stem << "' is not a valid module name; add 'module Name;' or rename the file\n";
+                parse_failed = true;
+                continue;
+            }
+            parsed.unit.module_name = stem;
+        }
         modules.push_back(xfrontend::NativeProgramModuleInput{
             stem_of(path), std::make_shared<const xfrontend::CompilationUnit>(std::move(parsed.unit))});
     }
@@ -236,6 +253,10 @@ int main(int argc, char** argv) {
     storage.reserve(plan.arguments.size() + 1);
     storage.push_back(plan.executable);
     for (const auto& argument : plan.arguments) storage.push_back(argument);
+#if defined(_WIN32)
+    for (auto& value : storage)
+        value = xfrontend::quote_system_linker_argument(request.kind, value);
+#endif
 
     std::vector<char*> args;
     args.reserve(storage.size() + 1);
@@ -243,7 +264,7 @@ int main(int argc, char** argv) {
     args.push_back(nullptr);
 
 #if defined(_WIN32)
-    const int status = static_cast<int>(XC_SPAWN(_P_WAIT, storage.front().c_str(), args.data()));
+    const int status = static_cast<int>(XC_SPAWN(_P_WAIT, plan.executable.c_str(), args.data()));
 #else
     int status = 0;
     pid_t pid = 0;

@@ -24,6 +24,32 @@ I started Project X to explore a compiled, native language and the tools around 
 - Windows x64 COFF object-module generation and a deterministic link plan; the platform linker creates the final PE executable.
 - CMake-based build targets and a substantial regression-test suite.
 
+## Compile a small program on Windows x64
+
+Save this as `Sum.src`. When the module declaration is omitted, `xc` uses the filename stem as the module name. It must be a valid identifier, not a keyword.
+
+```text
+function Main() {
+    total = 0;
+    for number in 1..6 {
+        total = total + number;
+    }
+    return total;
+}
+```
+
+In an x64 Visual Studio Developer PowerShell with CMake and `link.exe` available:
+
+```powershell
+cmake -S . -B build -G "NMake Makefiles" -DCMAKE_BUILD_TYPE=Release
+cmake --build build --target xc
+.\build\xc.exe Sum.src -o Sum.exe
+.\Sum.exe
+$LASTEXITCODE
+```
+
+The program returns **15**. The first assignment infers the local's type. The integer range evaluates its bounds once and excludes the upper bound, so the loop adds 1 through 5. Native iteration over collections and floating-point ranges is not supported.
+
 ## Target platform roadmap and current support
 
 My plan is to support **x86-32 (X32) and x86-64 (X64)** on Windows and Linux, with macOS later. This is a roadmap, not a claim that every target works today.
