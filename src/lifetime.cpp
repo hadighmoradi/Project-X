@@ -209,6 +209,9 @@ private:
             if (child) collect_last_uses_statement(*child);
         }
         if (statement.else_branch) collect_last_uses_statement(*statement.else_branch);
+        for (const auto& clause : statement.catches) {
+            if (clause.body) collect_last_uses_statement(*clause.body);
+        }
     }
 
     static void collect_identifier_names(const Expression& expression,
@@ -639,6 +642,32 @@ private:
             state = merge_states(state, body_state);
             return true;
         }
+        case StatementKind::Try: {
+            FlowState normal = state;
+            bool falls = true;
+            for (const auto& body : statement.statements) {
+                if (body && falls) falls = analyze_statement(*body, normal);
+            }
+            const FlowState exceptional = merge_states(state, normal);
+            for (const auto& clause : statement.catches) {
+                if (!clause.body) continue;
+                FlowState handler = exceptional;
+                const std::string binding = fold_name(clause.name);
+                if (!clause.is_catch_all()) handler.roots[binding] = {"borrow:" + binding};
+                if (analyze_statement(*clause.body, handler)) {
+                    handler.roots.erase(binding);
+                    normal = falls ? merge_states(normal, handler) : std::move(handler);
+                    falls = true;
+                }
+            }
+            if (falls) state = std::move(normal);
+            return falls;
+        }
+        case StatementKind::Throw:
+            if (!statement.expressions.empty() && statement.expressions.front()) {
+                analyze_expression(*statement.expressions.front(), state);
+            }
+            return false;
         case StatementKind::Break:
         case StatementKind::Continue:
             return false;
