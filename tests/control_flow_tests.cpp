@@ -79,6 +79,8 @@ void run_control_flow_tests(int& passed, int& failed) {
         valid("function Read(int value) returns int { return value; }");
     }, passed, failed);
     flow_case("F003_uninitialized_local_read", [&] {
+        invalid("function F() { Object value; try { value = Fetch(); } catch { return value; } }");
+        invalid("function F() { Exception err; throw err; }");
         invalid("function Read() returns int { Object value; return value; }");
     }, passed, failed);
     flow_case("F004_initialized_local_read", [&] {
@@ -139,6 +141,14 @@ void run_control_flow_tests(int& passed, int& failed) {
         valid("function Read(bool flag) returns int { int value; if (flag) { value = 6; } else { return 0; } return value; }");
     }, passed, failed);
     flow_case("F022_return_terminates_current_path", [&] {
+        valid("function F(Exception err) returns int { throw err; }");
+        valid("function F() returns int { try { return Fetch(); } catch { return 0; } }");
+        const auto nested = flow_result(
+            "function F(Exception err) returns int { try { try { throw err; } catch { throw; } } catch {} }");
+        flow_require(has_flow_code(nested, "XFLOW0002"), "outer catch falls through after rethrow");
+        const auto exceptional = flow_result(
+            "function F() returns int { try { return Fetch(); } catch (Exception err) {} }");
+        flow_require(has_flow_code(exceptional, "XFLOW0002"), "call can reach handler before return");
         valid("function Read(bool flag) returns int { int value; if (flag) { return 0; } value = 9; return value; }");
     }, passed, failed);
     flow_case("F023_unreachable_read_is_not_an_executable_path", [&] {

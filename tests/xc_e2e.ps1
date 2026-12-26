@@ -231,6 +231,11 @@ Test-Compile-Run "seven" @("seven.src") 7
 Write-Src "divzero.src" "module DivZero; public function Main() returns int { return 7 / 0; }"
 Test-Compile-Fails "divzero" "divzero.src" "XSEM0047"
 
+Write-Src "badthrow.src" "function Main() returns int { throw 1; }"
+Test-Compile-Fails "badthrow" "badthrow.src" "XSEM0060"
+Write-Src "handler.src" 'function Main() returns int { try { throw InvalidArgument("bad"); } catch (Exception err) { return 1; } }'
+Test-Compile-Fails "handler" "handler.src" "XN48C002F"
+
 Write-Src "narrow.src" "module Narrow; public function Main() returns int { int64 v = 5; return v; }"
 Test-Compile-Fails "narrow" "narrow.src" "XSEM0012"
 

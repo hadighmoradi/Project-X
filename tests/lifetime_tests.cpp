@@ -93,6 +93,8 @@ void run_lifetime_tests(int& passed, int& failed) {
     }, passed, failed);
 
     life_case("T004_return_borrow_parameter_is_rejected", [&] {
+        life_invalid("function F() { try {} catch (Exception err) { return err; } }", "XLIFE0001");
+        life_invalid("function F() { try {} catch (Exception err) { alias = err; return alias; } }", "XLIFE0001");
         life_invalid("function Escape(borrow *Device device) returns *Device { return device; }",
                      "XLIFE0001");
     }, passed, failed);

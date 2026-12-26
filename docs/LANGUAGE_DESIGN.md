@@ -7,6 +7,12 @@ I want X to feel comfortable to write, produce native programs, and stay useful 
 
 X is still being built. This page explains the direction and the ideas that have influenced the design. It does not mean every feature shown here is already available in the compiler.
 
+## Errors and exceptions
+
+**D-EH-NUMTRAP-001 (approved 2026-12-26).** In version 1, runtime integer division by zero, signed minimum divided by −1 and invalid shift counts fail fast. They do not produce a catchable `ArithmeticError`. A statically diagnosed error such as `7 / 0` remains a compile error. Existing x64 trap guards are not a runtime diagnostic service.
+
+The front end recognizes `try { ... } catch (InvalidArgument err) { ... } catch { ... }`. Typed handlers run from specific to general, and a catch-all must be last. A catch binding is borrowed and read-only. Use `throw expression;` for an exception value and `throw;` inside a handler to rethrow the current exception. Type checking currently covers the standard exception types. Native dispatch and stack unwinding are pending: `xc` rejects these statements with `XN48C002F` before emitting an executable.
+
 ## What matters most
 
 **Easy to read.** Common code should be clear. The language should not make simple tasks feel complicated.

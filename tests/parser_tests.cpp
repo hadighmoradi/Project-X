@@ -188,6 +188,12 @@ void run_parser_tests(int& passed, int& failed) {
     }, passed, failed);
 
     parser_case("P019_return_expression", [&] {
+        const auto parsed_throw = xfrontend::parse_source("module M; function Main() returns int { throw 1; }");
+        require_parser(parsed_throw.succeeded(), "throw must parse before type checking");
+        const auto& thrown = first_statement(first_function(parsed_throw));
+        require_parser(thrown.kind == StatementKind::Throw && !thrown.is_rethrow() &&
+                       thrown.expressions.size() == 1U && thrown.expressions.front()->text == "1",
+                       "expected a throw with a literal operand");
         const auto result = xfrontend::parse_source("function Get() { return 42; }");
         require_parser(result.succeeded(), "return value should parse");
         require_parser(first_statement(first_function(result)).expressions.size() == 1, "return expression expected");
@@ -307,6 +313,20 @@ void run_parser_tests(int& passed, int& failed) {
     }, passed, failed);
 
     parser_case("P038_nested_blocks", [&] {
+        const auto handlers = xfrontend::parse_source(
+            "function Main() { try { throw InvalidArgument(\"bad\"); } "
+            "catch (InvalidArgument err) { throw; } catch { return; } }");
+        require_parser(handlers.succeeded(), "try and catch blocks must parse");
+        const auto& guarded = first_statement(first_function(handlers));
+        require_parser(guarded.kind == StatementKind::Try && guarded.statements.size() == 1U &&
+                       guarded.catches.size() == 2U, "expected ordered handlers");
+        const auto& typed = guarded.catches.front();
+        require_parser(typed.name == "err" && typed.type_name == "InvalidArgument" &&
+                       typed.body && typed.body->statements.size() == 1U &&
+                       typed.body->statements.front()->is_rethrow(), "expected typed catch and rethrow");
+        require_parser(guarded.catches.back().is_catch_all() &&
+                       guarded.span.end.byte_offset == guarded.catches.back().span.end.byte_offset,
+                       "try span must include final catch");
         require_ok("function F() { { int x = 1; { x = 2; } } }");
     }, passed, failed);
 
@@ -412,7 +432,16 @@ void run_parser_tests(int& passed, int& failed) {
     parser_case("P069_variable_missing_semicolon", [&] { require_error("function F() { int x = 1 }"); }, passed, failed);
     parser_case("P070_if_missing_open_paren", [&] { require_error("function F() { if ready { } }"); }, passed, failed);
     parser_case("P071_if_missing_close_paren", [&] { require_error("function F() { if (ready { } }"); }, passed, failed);
-    parser_case("P072_if_missing_block", [&] { require_error("function F() { if (ready) return; }"); }, passed, failed);
+    parser_case("P072_if_missing_block", [&] {
+        require_error("function F() { if (ready) return; }");
+        require_error("function F() { try {} }");
+        require_error("function F() { catch {} }");
+        require_error("function F() { try {} catch (Exception) {} }");
+        require_error("function F() { try {} catch () {} }");
+        require_error("function F() { try {} catch return; }");
+        require_error("function F() { throw (); }");
+        require_error("function F() { throw 1 }");
+    }, passed, failed);
     parser_case("P073_while_missing_condition", [&] { require_error("function F() { while () { } }"); }, passed, failed);
     parser_case("P074_for_missing_iterator", [&] { require_error("function F() { for in items { } }"); }, passed, failed);
     parser_case("P075_for_missing_in", [&] { require_error("function F() { for item items { } }"); }, passed, failed);

@@ -418,16 +418,26 @@ bool is_comparison(const std::string& op) {
     return op == "==" || op == "!=" || op == "<" || op == "<=" || op == ">" || op == ">=";
 }
 
+bool is_exception_type(const std::string& type) {
+    static const std::unordered_set<std::string> types{
+        "exception", "outofmemory", "invalidarraysize", "invalidargument", "invalidoperation",
+        "keynotfound", "inputformatexception", "endofinputexception", "fileexception"
+    };
+    return types.count(fold(type)) != 0U;
+}
+
 struct VariableSymbol {
     std::string original_name;
     std::string type;
     SourceSpan declaration_span;
     bool is_parameter = false;
+    bool catch_binding = false;
 };
 
 struct Scope {
-    explicit Scope(Scope* outer = nullptr) : parent(outer) {}
+    explicit Scope(Scope* outer = nullptr) : parent(outer), in_handler(outer && outer->in_handler) {}
     Scope* parent = nullptr;
+    bool in_handler = false;
     std::unordered_map<std::string, VariableSymbol> variables;
 };
 
@@ -663,22 +673,65 @@ private:
         return signature.str();
     }
 
+    void analyze_try(const Statement& statement, Scope& scope, int loop_depth,
+                     std::vector<std::string>& return_types) {
+        for (const auto& body : statement.statements) {
+            if (body) analyze_statement(*body, scope, loop_depth, return_types);
+        }
+        std::unordered_set<std::string> caught;
+        for (const auto& clause : statement.catches) {
+            const std::string type = fold(clause.type_name);
+            if (caught.count("") || (!clause.is_catch_all() && caught.count("exception")) ||
+                caught.count(type)) {
+                error("XSEM0062", "Catch is shadowed by an earlier handler", clause.span);
+            }
+            caught.insert(type);
+            Scope handler(&scope);
+            handler.in_handler = true;
+            if (!clause.is_catch_all()) {
+                if (!is_exception_type(type)) {
+                    error("XSEM0060", "Catch type must derive from Exception", clause.span);
+                }
+                declare_variable(handler, clause.name, clause.type_name, clause.span, false, true, true);
+                const auto binding = handler.variables.find(fold(clause.name));
+                if (binding != handler.variables.end()) binding->second.catch_binding = true;
+            }
+            if (clause.body) analyze_statement(*clause.body, handler, loop_depth, return_types, true);
+        }
+    }
+
     void analyze_statement(const Statement& statement, Scope& scope, int loop_depth,
                            std::vector<std::string>& return_types, bool is_function_body = false) {
         switch (statement.kind) {
         case StatementKind::Block: {
-            if (is_function_body) {
-                for (const auto& child : statement.statements) {
-                    if (child) analyze_statement(*child, scope, loop_depth, return_types);
+            Scope nested(&scope);
+            Scope& active = is_function_body ? scope : nested;
+            bool after_throw = false;
+            for (const auto& child : statement.statements) {
+                if (!child) continue;
+                if (after_throw) {
+                    error("XSEM0064", "Unreachable statement after throw", child->span);
+                    break;
                 }
-            } else {
-                Scope nested(&scope);
-                for (const auto& child : statement.statements) {
-                    if (child) analyze_statement(*child, nested, loop_depth, return_types);
-                }
+                analyze_statement(*child, active, loop_depth, return_types);
+                after_throw = child->kind == StatementKind::Throw;
             }
             break;
         }
+        case StatementKind::Try:
+            analyze_try(statement, scope, loop_depth, return_types);
+            break;
+        case StatementKind::Throw:
+            if (statement.is_rethrow()) {
+                if (!scope.in_handler) error("XSEM0061", "Rethrow requires a catch block", statement.span);
+            } else if (statement.expressions.front()) {
+                const auto& value = *statement.expressions.front();
+                const std::string type = analyze_expression(value, scope);
+                if (type != "<error>" && !is_exception_type(type)) {
+                    error("XSEM0060", "Thrown value must derive from Exception", value.span);
+                }
+            }
+            break;
         case StatementKind::VariableDeclaration: {
             std::string initializer_type = "<unknown>";
             if (!statement.expressions.empty() && statement.expressions[0]) {
@@ -700,6 +753,18 @@ private:
             const Expression& target = *statement.expressions[0];
             VariableSymbol* assignment_target = target.kind == ExprKind::Identifier
                 ? lookup(&scope, target.text) : nullptr;
+            const Expression* root = &target;
+            while ((root->kind == ExprKind::Member || root->kind == ExprKind::Index) &&
+                   !root->children.empty() && root->children.front()) {
+                root = root->children.front().get();
+            }
+            if (root->kind == ExprKind::Identifier) {
+                const auto* binding = lookup(&scope, root->text);
+                if (binding && binding->catch_binding) {
+                    error("XSEM0063", "Catch binding is borrowed and read-only", target.span);
+                    break;
+                }
+            }
             const std::string value_type = analyze_expression(*statement.expressions[1], scope,
                 assignment_target != nullptr ? assignment_target->type : std::string{});
             if (target.kind == ExprKind::Identifier) {
@@ -1280,6 +1345,14 @@ private:
             const std::string name = fold(callee.text);
             const auto found = functions_.find(name);
             if (found == functions_.end()) {
+                if (is_exception_type(name) && !lookup(&scope, callee.text)) {
+                    if (argument_types.size() > 1U ||
+                        (!argument_types.empty() && fold(argument_types.front()) != "string")) {
+                        error("XSEM0033", "Expected an optional exception message string", expression.span);
+                        return "<error>";
+                    }
+                    return callee.text;
+                }
                 const auto builtin = builtin_return(name);
                 if (!builtin.empty()) return builtin;
                 if (lookup(&scope, callee.text) != nullptr) {

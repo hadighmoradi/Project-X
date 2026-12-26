@@ -139,6 +139,10 @@ std::unique_ptr<Statement> clone_statement(const Statement* source, const Inferr
     for (const auto& statement : source->statements)
         copy->statements.push_back(clone_statement(statement.get(), bindings));
     copy->else_branch = clone_statement(source->else_branch.get(), bindings);
+    for (const auto& clause : source->catches) {
+        copy->catches.push_back(CatchClause{clause.type_name, clause.name, clause.span,
+                                            clone_statement(clause.body.get(), bindings)});
+    }
     const auto binding = bindings.find(source);
     if (binding != bindings.end()) {
         if (source->kind == StatementKind::ForEach)

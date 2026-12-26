@@ -232,11 +232,15 @@ void run_lexer_tests(int& passed, int& failed) {
     }, passed, failed);
 
     run_test("L025_keyword_matching_is_case_insensitive", [&] {
-        const auto result = xfrontend::lex_source("RETURN true False PrintLine");
+        const auto result = xfrontend::lex_source("RETURN true False PrintLine TRY Catch tHrOw TryRead");
         require(token(result, 0).kind == TokenKind::Keyword, "RETURN keyword expected");
         require(token(result, 1).kind == TokenKind::Keyword, "true keyword expected");
         require(token(result, 2).kind == TokenKind::Keyword, "False keyword expected");
         require(token(result, 3).kind == TokenKind::Identifier, "PrintLine is an identifier");
+        require(token(result, 4).kind == TokenKind::Keyword &&
+                token(result, 5).kind == TokenKind::Keyword &&
+                token(result, 6).kind == TokenKind::Keyword, "exception keywords expected");
+        require(token(result, 7).kind == TokenKind::Identifier, "TryRead is an identifier");
     }, passed, failed);
 
     run_test("L026_nested_braces_are_individual_tokens", [&] {

@@ -47,7 +47,20 @@ enum class StatementKind {
     While,
     ForEach,
     Break,
-    Continue
+    Continue,
+    Try,
+    Throw
+};
+
+struct Statement;
+
+struct CatchClause {
+    std::string type_name;
+    std::string name;
+    SourceSpan span;
+    std::unique_ptr<Statement> body;
+
+    bool is_catch_all() const noexcept { return type_name.empty(); }
 };
 
 struct Statement {
@@ -60,6 +73,9 @@ struct Statement {
     std::vector<std::unique_ptr<Expression>> expressions;
     std::vector<std::unique_ptr<Statement>> statements;
     std::unique_ptr<Statement> else_branch;
+    std::vector<CatchClause> catches;
+
+    bool is_rethrow() const noexcept { return kind == StatementKind::Throw && expressions.empty(); }
 };
 
 struct Parameter {
@@ -143,7 +159,8 @@ private:
     std::unique_ptr<Statement> parse_if_statement();
     std::unique_ptr<Statement> parse_while_statement();
     std::unique_ptr<Statement> parse_for_statement();
-    std::unique_ptr<Statement> parse_return_statement();
+    std::unique_ptr<Statement> parse_try_statement();
+    std::unique_ptr<Statement> parse_exit_statement(StatementKind kind);
     std::unique_ptr<Statement> parse_variable_declaration();
     std::unique_ptr<Statement> parse_expression_statement();
     bool looks_like_typed_declaration() const;

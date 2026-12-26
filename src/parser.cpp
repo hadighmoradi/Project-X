@@ -152,7 +152,8 @@ void Parser::synchronize_statement() {
             return;
         }
         if (check_keyword("if") || check_keyword("while") || check_keyword("for") ||
-            check_keyword("return") || check_keyword("break") || check_keyword("continue")) {
+            check_keyword("return") || check_keyword("break") || check_keyword("continue") ||
+            check_keyword("try") || check_keyword("throw")) {
             return;
         }
         advance();
@@ -448,8 +449,18 @@ std::unique_ptr<Statement> Parser::parse_statement() {
     if (match_keyword("for")) {
         return parse_for_statement();
     }
+    if (match_keyword("try")) {
+        return parse_try_statement();
+    }
+    if (match_keyword("catch")) {
+        add_error("XPARSE0040", "A catch must follow a try block", previous().span);
+        return nullptr;
+    }
+    if (match_keyword("throw")) {
+        return parse_exit_statement(StatementKind::Throw);
+    }
     if (match_keyword("return")) {
-        return parse_return_statement();
+        return parse_exit_statement(StatementKind::Return);
     }
     if (match_keyword("break")) {
         auto statement = std::make_unique<Statement>();
@@ -568,9 +579,42 @@ std::unique_ptr<Statement> Parser::parse_for_statement() {
     return statement;
 }
 
-std::unique_ptr<Statement> Parser::parse_return_statement() {
+std::unique_ptr<Statement> Parser::parse_try_statement() {
     auto statement = std::make_unique<Statement>();
-    statement->kind = StatementKind::Return;
+    statement->kind = StatementKind::Try;
+    const SourceSpan start = previous().span;
+    auto body = parse_block();
+    if (!body) return nullptr;
+    statement->statements.push_back(std::move(body));
+    if (!check_keyword("catch")) {
+        add_error("XPARSE0041", "Expected at least one catch after try", peek().span);
+        return nullptr;
+    }
+    while (match_keyword("catch")) {
+        CatchClause clause;
+        const SourceSpan catch_start = previous().span;
+        if (match(TokenKind::LeftParen)) {
+            if (!check(TokenKind::Identifier)) {
+                add_error("XPARSE0042", "Expected exception type in catch", peek().span);
+                return nullptr;
+            }
+            clause.type_name = parse_type_name();
+            if (!expect_identifier("Expected binding name after exception type")) return nullptr;
+            clause.name = previous().lexeme;
+            if (!expect(TokenKind::RightParen, "Expected ')' after catch binding")) return nullptr;
+        }
+        clause.body = parse_block();
+        if (!clause.body) return nullptr;
+        clause.span = joined_span(catch_start, clause.body->span);
+        statement->catches.push_back(std::move(clause));
+    }
+    statement->span = joined_span(start, statement->catches.back().span);
+    return statement;
+}
+
+std::unique_ptr<Statement> Parser::parse_exit_statement(StatementKind kind) {
+    auto statement = std::make_unique<Statement>();
+    statement->kind = kind;
     statement->span.start = previous().span.start;
     statement->span.source_id = previous().span.source_id;
     if (!check(TokenKind::Semicolon)) {
@@ -578,8 +622,13 @@ std::unique_ptr<Statement> Parser::parse_return_statement() {
         if (expression) {
             statement->expressions.push_back(std::move(expression));
         }
+        if (kind == StatementKind::Throw && statement->expressions.empty()) {
+            add_error("XPARSE0043", "Expected an exception expression after throw", peek().span);
+            return nullptr;
+        }
     }
-    expect(TokenKind::Semicolon, "Expected ';' after return");
+    expect(TokenKind::Semicolon, kind == StatementKind::Throw
+        ? "Expected ';' after throw" : "Expected ';' after return");
     statement->span.end = previous().span.end;
     return statement;
 }
