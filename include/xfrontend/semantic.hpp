@@ -52,7 +52,9 @@ private:
 SemanticResult analyze_semantics(const CompilationUnit& unit);
 SemanticResult analyze_source(const std::string& source);
 SemanticResult analyze_source(const SourceManager& sources, SourceFileId source_id);
-SemanticResult analyze_program(const std::vector<ProgramFile>& files);
+using InferredBindingTypes = std::unordered_map<const Statement*, std::string>;
+SemanticResult analyze_program(const std::vector<ProgramFile>& files,
+                               InferredBindingTypes* bindings = nullptr);
 SemanticResult analyze_program(const SourceManager& sources,
                                const std::vector<SourceFileId>& source_ids);
 
