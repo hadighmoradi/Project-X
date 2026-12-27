@@ -310,7 +310,9 @@ NativeProgramBuildResult compile_x64_coff_program(
         result.modules.push_back(std::move(output));
     }
     if (!result.diagnostics.empty()) return result;
-    result.link_plan = build_object_link_plan(options.target, objects);
+    ObjectLinkOptions link_options;
+    link_options.defer_win64_eh_runtime = true;
+    result.link_plan = build_object_link_plan(options.target, objects, {}, link_options);
     if (!result.link_plan.succeeded()) result.diagnostics = result.link_plan.diagnostics;
     return result;
 }

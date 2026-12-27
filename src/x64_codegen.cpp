@@ -2,6 +2,7 @@
 // SPDX-License-Identifier: GPL-3.0-or-later
 
 #include "xfrontend/x64_codegen.hpp"
+#include "win64_exception_codegen.hpp"
 
 #include "xfrontend/semantic.hpp"
 #include "xfrontend/numeric_types.hpp"
@@ -419,6 +420,7 @@ public:
             return false;
         }
         artifact.win64_unwind_info = unwind.encoded_unwind_info;
+        artifact.win64_exception_handler = options_.emit_win64_exception_handler;
         ++stats_.win64_unwind_records_emitted;
 
         stats_.stack_frame_bytes = frame_plan_.frame_size_bytes;
@@ -3516,23 +3518,7 @@ private:
         return false;
     }
 
-    static const Statement* find_exception_statement(const Statement& statement) {
-        if (statement.kind == StatementKind::Try || statement.kind == StatementKind::Throw) return &statement;
-        for (const auto& child : statement.statements) {
-            if (child) {
-                if (const auto* found = find_exception_statement(*child)) return found;
-            }
-        }
-        return statement.else_branch ? find_exception_statement(*statement.else_branch) : nullptr;
-    }
-
     bool supported_function_signature() {
-        if (function_.body) {
-            if (const auto* unsupported = find_exception_statement(*function_.body)) {
-                add_diag(*diagnostics_, "XN48C002F", "Native exception handling is not implemented", unsupported->span);
-                return false;
-            }
-        }
         if (!function_.generic_parameters.empty()) {
             add_diag(*diagnostics_, "XN48C0005", "generic functions must be specialized before N48 x64 code generation", function_.span);
             return false;
@@ -5914,6 +5900,14 @@ X64CodegenResult compile_x64_coff_object(const CompilationUnit& unit, X64Codegen
     for (std::size_t index = 0U; index < unit.functions.size(); ++index) {
         if (!unit.functions[index].has_body || !unit.functions[index].body) continue;
         NativeFunctionCodeArtifact artifact;
+        if (has_exception_statement(*unit.functions[index].body)) {
+            ++flow_function_index;
+            if (emit_win64_exception_function(unit, index, artifact, result.diagnostics)) {
+                ++result.stats.win64_unwind_records_emitted;
+                artifacts.push_back(std::move(artifact));
+            }
+            continue;
+        }
         FunctionEmitter emitter(unit, mangled_names, options, index,
             &flow_allocations[flow_function_index], &native_flow.functions[flow_function_index], result.stats);
         ++flow_function_index;

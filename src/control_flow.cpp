@@ -187,7 +187,11 @@ private:
     std::vector<LexicalScope> scopes_;
     std::vector<std::vector<FlowVariableId>> owner_scopes_;
     std::vector<LoopTargets> loops_;
-    FlowBlockId exception_target_ = InvalidFlowBlockId;
+    struct ExceptionTarget {
+        FlowBlockId dispatch = InvalidFlowBlockId;
+        std::size_t scope_depth = 0;
+    };
+    ExceptionTarget exception_target_;
     std::vector<FlowVariableId> parameter_ids_;
     std::unordered_set<std::string> import_roots_;
     std::unordered_map<const Statement*, FlowControlStatementId> control_statement_ids_;
@@ -268,20 +272,24 @@ private:
     void emit(FlowBlockId block, FlowOperationKind kind, FlowVariableId id,
               const std::string& name, const SourceSpan& span, bool initialized = false,
               FlowVariableId related_variable_id = InvalidFlowVariableId,
-              bool conditional = false) {
+              bool conditional = false, bool unwind_cleanup = false) {
         if (block == InvalidFlowBlockId || block >= graph_.blocks.size()) return;
         auto& operations = graph_.blocks[block].operations;
+        const auto make_operation = [&]() {
+            FlowOperation operation{kind, id, name, span, initialized,
+                related_variable_id, conditional};
+            operation.unwind_cleanup = unwind_cleanup;
+            return operation;
+        };
         if (block >= static_cast<FlowBlockId>(std::numeric_limits<std::uint32_t>::max()) ||
             operations.size() >= static_cast<std::size_t>(std::numeric_limits<std::uint32_t>::max() - 1U)) {
             // The native bridge reports an explicit capacity error if a CFG ever
             // exceeds the stable 32-bit block/operation coordinate space.
-            operations.push_back(FlowOperation{kind, id, name, span, initialized,
-                related_variable_id, conditional});
+            operations.push_back(make_operation());
             return;
         }
         const auto operation_index = static_cast<std::uint32_t>(operations.size());
-        FlowOperation operation{kind, id, name, span, initialized,
-            related_variable_id, conditional};
+        FlowOperation operation = make_operation();
         operation.operation_index = operation_index;
         operation.stable_id = (static_cast<FlowOperationId>(block + 1U) << 32U) |
             static_cast<FlowOperationId>(operation_index + 1U);
@@ -327,16 +335,40 @@ private:
         if (!owner_scopes_.empty()) owner_scopes_.pop_back();
     }
 
-    void emit_owner_drops_from(FlowBlockId block, std::size_t first_scope) {
-        if (first_scope >= owner_scopes_.size()) return;
-        for (std::size_t scope = owner_scopes_.size(); scope-- > first_scope;) {
-            const auto& variables = owner_scopes_[scope];
-            for (auto variable = variables.rbegin(); variable != variables.rend(); ++variable) {
-                const auto& info = graph_.variables[*variable];
-                emit(block, FlowOperationKind::OwnerDrop, *variable, info.name,
-                     info.declaration_span, false, InvalidFlowVariableId, true);
-            }
+    void emit_scope_drops(FlowBlockId block, std::size_t scope, bool unwind_cleanup = false) {
+        const auto& variables = owner_scopes_[scope];
+        for (auto variable = variables.rbegin(); variable != variables.rend(); ++variable) {
+            const auto& info = graph_.variables[*variable];
+            emit(block, FlowOperationKind::OwnerDrop, *variable, info.name,
+                 info.declaration_span, false, InvalidFlowVariableId, true, unwind_cleanup);
         }
+    }
+
+    void emit_owner_drops_from(FlowBlockId block, std::size_t first_scope) {
+        for (std::size_t scope = owner_scopes_.size(); scope-- > first_scope;) {
+            emit_scope_drops(block, scope);
+        }
+    }
+
+    void route_exception(FlowBlockId source, const SourceSpan& span) {
+        for (std::size_t scope = owner_scopes_.size(); scope-- > exception_target_.scope_depth;) {
+            if (owner_scopes_[scope].empty()) continue;
+            const auto cleanup = add_block(span);
+            add_edge(source, cleanup, FlowEdgeKind::CleanupLanding,
+                     InvalidFlowControlStatementId, InvalidFlowControlConstructId, span);
+            emit_scope_drops(cleanup, scope, true);
+            source = cleanup;
+        }
+        if (exception_target_.dispatch != InvalidFlowBlockId) {
+            add_edge(source, exception_target_.dispatch, FlowEdgeKind::Exceptional,
+                     InvalidFlowControlStatementId, InvalidFlowControlConstructId, span);
+            return;
+        }
+        if (graph_.exceptional_exit_block == InvalidFlowBlockId) {
+            graph_.exceptional_exit_block = add_block(function_.span);
+        }
+        add_edge(source, graph_.exceptional_exit_block, FlowEdgeKind::ExceptionalExit,
+                 InvalidFlowControlStatementId, InvalidFlowControlConstructId, span);
     }
 
     bool is_import_root(const std::string& name) const {
@@ -528,12 +560,10 @@ private:
             // and arguments so downstream native-register analysis sees the ABI
             // clobber boundary in source evaluation order.
             emit(tail, FlowOperationKind::Call, InvalidFlowVariableId, {}, expression.span);
-            if (exception_target_ != InvalidFlowBlockId) {
-                add_edge(tail, exception_target_, FlowEdgeKind::Exceptional);
-                const auto continuation = add_block(expression.span);
-                add_edge(tail, continuation);
-                tail = continuation;
-            }
+            const auto continuation = add_block(expression.span);
+            add_edge(tail, continuation);
+            route_exception(tail, expression.span);
+            tail = continuation;
             const Expression* owner_receiver = nullptr;
             const bool take_event = is_method_named(expression, "Take", &owner_receiver);
             const bool reset_event = is_method_named(expression, "Reset", &owner_receiver) ||
@@ -846,7 +876,7 @@ private:
             const auto outer = exception_target_;
             const auto dispatch = add_block(statement.span);
             const auto join = add_block(statement.span);
-            exception_target_ = dispatch;
+            exception_target_ = ExceptionTarget{dispatch, owner_scopes_.size()};
             for (const auto& body : statement.statements) {
                 if (body) current = build_statement(*body, current);
             }
@@ -868,14 +898,14 @@ private:
                 if (tail != InvalidFlowBlockId) add_edge(tail, join);
                 exhaustive = exhaustive || clause.is_catch_all() || fold_name(clause.type_name) == "exception";
             }
-            if (!exhaustive && outer != InvalidFlowBlockId) add_edge(dispatch, outer, FlowEdgeKind::Exceptional);
+            if (!exhaustive) route_exception(dispatch, statement.span);
             return join;
         }
         case StatementKind::Throw:
             if (!statement.expressions.empty() && statement.expressions.front()) {
                 current = read_expression(*statement.expressions.front(), current).exit_block;
             }
-            if (exception_target_ != InvalidFlowBlockId) add_edge(current, exception_target_, FlowEdgeKind::Exceptional);
+            route_exception(current, statement.span);
             return InvalidFlowBlockId;
         case StatementKind::Break:
             if (!loops_.empty()) {

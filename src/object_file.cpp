@@ -352,9 +352,14 @@ ObjectLinkPlanResult build_object_link_plan(const ObjectFileDescriptor& target,
         }
     }
 
+    const auto deferred = [&](const std::string& name) {
+        return options.defer_win64_eh_runtime &&
+            (name == "__x_eh_personality" || name == "__x_eh_throw" ||
+             name == "__x_eh_rethrow" || name == "__x_eh_release");
+    };
     for (const auto& item : selected) {
         for (const auto& symbol : item.object->symbols) {
-            if (symbol.defined) continue;
+            if (symbol.defined || deferred(symbol.name)) continue;
             const auto found = definitions.find(symbol.name);
             if (found == definitions.end()) {
                 if (symbol.binding == ObjectSymbolBinding::Weak) {
@@ -391,7 +396,9 @@ ObjectLinkPlanResult build_object_link_plan(const ObjectFileDescriptor& target,
                 } else {
                     const auto weak = std::find(result.unresolved_weak_symbols.begin(), result.unresolved_weak_symbols.end(),
                                                 relocation.target_symbol);
-                    if (weak != result.unresolved_weak_symbols.end() && options.allow_unresolved_weak) {
+                    if (deferred(relocation.target_symbol)) {
+                        plan.target_object_id = "x_win64_personality.lib";
+                    } else if (weak != result.unresolved_weak_symbols.end() && options.allow_unresolved_weak) {
                         plan.resolved = true;
                         plan.weak_zero_fallback = true;
                     } else {

@@ -3326,6 +3326,17 @@ void test_g12_reports_are_isolated_between_compile_results() {
         "G12 report storage leaked across independent compile results");
 }
 
+FlowEdgeId pressure_loop_exit(const X64CodegenResult& result) {
+    FlowEdgeId exit_id = InvalidFlowEdgeId;
+    for (const auto& anchor : result.flow_branch_anchors) {
+        if (anchor.edge_kind != FlowEdgeKind::LoopExit) continue;
+        require(exit_id == InvalidFlowEdgeId, "pressure fixture must have one loop exit");
+        exit_id = anchor.edge_id;
+    }
+    require(exit_id != InvalidFlowEdgeId, "pressure fixture lost its loop exit anchor");
+    return exit_id;
+}
+
 void test_g12_reports_real_emitter_candidate_inventory_and_blockers() {
     const auto result = compile_with_n113_g11_edge_eligibility(n113_emitter_pressure_source(), true);
     require(result.stats.native_n113_flow_edge_bundle_function_reports.size() == 4U,
@@ -3342,12 +3353,13 @@ void test_g12_reports_real_emitter_candidate_inventory_and_blockers() {
             main_report->scratch_blocked_edges == 5U &&
             main_report->operation_operand_blocked_edges == 6U,
         "G12 did not expose the real FunctionEmitter census: Main should report six blocked candidate edges and their exact blocker breakdown");
+    const auto exit_id = pressure_loop_exit(result);
     const auto first_edge = std::find_if(main_report->edges.begin(), main_report->edges.end(),
-        [](const auto& edge) { return edge.edge_id == 3U; });
+        [exit_id](const auto& edge) { return edge.edge_id == exit_id; });
     require(first_edge != main_report->edges.end() && first_edge->exact_g9_schedule &&
             first_edge->scratch_liveness_proven && !first_edge->endpoint_ownership_proven &&
             !first_edge->operation_operand_ownership_proven && !first_edge->proof_gate_passed,
-        "G12 lost the exact blocker evidence for the first real FunctionEmitter candidate edge");
+        "G12 lost the exact blocker evidence for the loop exit");
 }
 
 void test_g12_each_report_has_consistent_blocked_reason_counters() {
@@ -3522,8 +3534,9 @@ void test_g13_function_emitter_reports_value_level_g10_blockers() {
     require(main_report != result.stats.native_n113_flow_edge_bundle_function_reports.end() &&
             !main_report->edges.empty(),
         "G13 FunctionEmitter census did not include Main edge reports");
+    const auto exit_id = pressure_loop_exit(result);
     const auto edge = std::find_if(main_report->edges.begin(), main_report->edges.end(),
-        [](const auto& item) { return item.edge_id == 3U; });
+        [exit_id](const auto& item) { return item.edge_id == exit_id; });
     require(edge != main_report->edges.end() &&
             edge->value_operand_evidence.size() == edge->value_ids.size(),
         "G13 real FunctionEmitter edge did not publish one Value evidence record per candidate ValueId");
@@ -4707,7 +4720,8 @@ void test_g20_g4_live_values_reconcile_with_g6_candidates() {
             function.g6_candidate_edges == function.edges.size(),
         "G20 function-level G4/G6 counts do not reconcile with exact candidate-edge reports");
 
-    std::uint32_t edge3_live_values = 0U;
+    const auto exit_id = pressure_loop_exit(result);
+    std::uint32_t exit_live_values = 0U;
     std::uint32_t other_edge_live_values = 0U;
     for (const auto& edge : function.edges) {
         require(edge.g4_edge_audited && edge.g4_live_values >= edge.g6_candidate_values &&
@@ -4731,11 +4745,11 @@ void test_g20_g4_live_values_reconcile_with_g6_candidates() {
         }
         require(edge.g6_branch_anchor_present && edge.g6_branch_anchor_identity_exact,
             "G20 lost the exact G6 branch-anchor identity already carried by its candidates");
-        if (edge.edge_id == 3U) edge3_live_values = edge.g4_live_values;
+        if (edge.edge_id == exit_id) exit_live_values = edge.g4_live_values;
         else other_edge_live_values += edge.g4_live_values;
     }
-    require(edge3_live_values == 3U && other_edge_live_values > 0U,
-        "G20 G4 live-through census did not distinguish Edge 3 from the other candidate edges");
+    require(exit_live_values == 3U && other_edge_live_values > 0U,
+        "G20 G4 live-through census did not distinguish the loop exit from the other candidate edges");
 }
 
 void test_g20_g7_trials_explain_when_g8_was_not_attempted() {

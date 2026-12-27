@@ -32,6 +32,8 @@
 #include <vector>
 
 #if defined(_WIN32)
+#define NOMINMAX
+#include <windows.h>
 #include <process.h>
 #define XC_SPAWN _spawnvp
 #else
@@ -241,6 +243,32 @@ int main(int argc, char** argv) {
     request.object_paths = object_paths;
     request.disable_default_libraries = true;
     request.console_subsystem = true;
+    bool needs_runtime = false;
+    for (const auto& module : build.modules) {
+        for (const auto& symbol : module.codegen.native_object.object_file.symbols) {
+            if (!symbol.defined && symbol.name == "__x_eh_personality") needs_runtime = true;
+        }
+    }
+    if (needs_runtime) {
+#if defined(_WIN32)
+        std::vector<wchar_t> path(32768);
+        const auto count = GetModuleFileNameW(nullptr, path.data(), static_cast<DWORD>(path.size()));
+        if (count == 0 || count >= path.size()) {
+            cleanup_objects();
+            std::cerr << "xc: cannot locate the Win64 exception runtime\n";
+            return 5;
+        }
+        const auto runtime = std::filesystem::path(path.data()).parent_path() / "x_win64_personality.lib";
+        request.archive_paths.push_back(runtime.string());
+        request.libraries = {"kernel32", "ntdll"};
+        request.disable_default_libraries = false;
+        request.entry_symbol = "mainCRTStartup";
+#else
+        cleanup_objects();
+        std::cerr << "xc: native exception programs require the Win64 runtime\n";
+        return 5;
+#endif
+    }
 
     const auto plan = xfrontend::create_system_linker_plan(request);
     if (!plan.succeeded()) {
@@ -253,6 +281,7 @@ int main(int argc, char** argv) {
     storage.reserve(plan.arguments.size() + 1);
     storage.push_back(plan.executable);
     for (const auto& argument : plan.arguments) storage.push_back(argument);
+    if (needs_runtime) storage.push_back("/alternatename:__x_eh_main=" + entry);
 #if defined(_WIN32)
     for (auto& value : storage)
         value = xfrontend::quote_system_linker_argument(request.kind, value);
