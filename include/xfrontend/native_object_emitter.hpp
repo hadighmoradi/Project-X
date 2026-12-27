@@ -41,6 +41,8 @@ struct NativeFunctionCodeArtifact {
     // Encoded AMD64 UNWIND_INFO v1. When present, the object emitter creates
     // associative .pdata$ and .xdata$ COMDAT sections for this function.
     std::vector<std::uint8_t> win64_unwind_info;
+    bool win64_exception_handler = false;
+    std::vector<std::uint32_t> win64_handler_data;
 };
 
 // Storage emitted for one source-level global. BSS has a logical size and no

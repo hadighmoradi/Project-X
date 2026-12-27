@@ -288,7 +288,7 @@ std::pair<std::vector<std::uint8_t>, std::vector<std::uint8_t>> build_unwind_sec
     for (const Pe64FunctionUnwind* function : functions) {
         while ((xdata.size() & 3U) != 0U) xdata.push_back(0U);
         const std::uint32_t unwind_info_rva = xdata_rva + static_cast<std::uint32_t>(xdata.size());
-        xdata.push_back(1U); // Version 1, no flags.
+        xdata.push_back(function->exception_handler_text_offset ? 0x09U : 0x01U);
         xdata.push_back(function->prolog_size);
         xdata.push_back(static_cast<std::uint8_t>(function->codes.size()));
         xdata.push_back(0U); // No frame register or frame offset.
@@ -314,6 +314,9 @@ std::pair<std::vector<std::uint8_t>, std::vector<std::uint8_t>> build_unwind_sec
         }
         while ((xdata.size() & 3U) != 0U) xdata.push_back(0U);
 
+        if (function->exception_handler_text_offset) {
+            append32(xdata, 0x1000U + static_cast<std::uint32_t>(*function->exception_handler_text_offset));
+        }
         append32(pdata, 0x1000U + static_cast<std::uint32_t>(function->begin_offset));
         append32(pdata, 0x1000U + static_cast<std::uint32_t>(function->end_offset));
         append32(pdata, unwind_info_rva);
@@ -514,6 +517,12 @@ Pe64ExecutableResult write_pe64_executable_image(const Pe64ExecutableSpec& spec)
         if (function.begin_offset >= function.end_offset || function.end_offset > spec.text.size() ||
             function.prolog_size > function.end_offset - function.begin_offset) {
             diagnostic(result, "XPE0031", "unwind function range or prologue size is outside .text");
+            return result;
+        }
+        if (function.exception_handler_text_offset &&
+            (*function.exception_handler_text_offset >= spec.text.size() ||
+             *function.exception_handler_text_offset > UINT32_MAX - 0x1000U)) {
+            diagnostic(result, "XPE0038", "exception handler offset is outside .text");
             return result;
         }
         if (function.codes.size() > 255U) {

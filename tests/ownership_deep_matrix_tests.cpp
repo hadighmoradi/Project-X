@@ -82,7 +82,8 @@ std::vector<std::string> deep_drop_order(const xfrontend::ControlFlowGraph& grap
     std::vector<std::string> names;
     for (const auto& block : graph.blocks)
         for (const auto& operation : block.operations)
-            if (operation.kind == xfrontend::FlowOperationKind::OwnerDrop) names.push_back(operation.name);
+            if (operation.kind == xfrontend::FlowOperationKind::OwnerDrop &&
+                !operation.unwind_cleanup) names.push_back(operation.name);
     return names;
 }
 

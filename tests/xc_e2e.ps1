@@ -45,12 +45,16 @@ function Invoke-Native($exe, $arguments, $cwd) {
     return [pscustomobject]@{ Exit = $p.ExitCode; Out = $out; Err = $err }
 }
 
-function Test-Compile-Run($name, $files, $expectedExit) {
+function Test-Compile-Run($name, $files, $expectedExit, $expectedError = $null) {
     $exeName = "$name.exe"
     $args = (($files | ForEach-Object { "`"$_`"" }) -join " ") + " -o `"$exeName`""
     $c = Invoke-Native $Xc $args $Work
     if ($c.Exit -ne 0) { Add-Result $name $false ("xc exit {0}: {1}" -f $c.Exit, ($c.Err + $c.Out).Trim()); return }
     $r = Invoke-Native (Join-Path $Work $exeName) "" $Work
+    if ($null -ne $expectedError -and $r.Err.TrimEnd() -cne $expectedError) {
+        Add-Result $name $false ("unexpected stderr: " + $r.Err)
+        return
+    }
     Add-Result $name ($r.Exit -eq $expectedExit) ("program exit {0}, expected {1}" -f $r.Exit, $expectedExit)
 }
 
@@ -234,7 +238,23 @@ Test-Compile-Fails "divzero" "divzero.src" "XSEM0047"
 Write-Src "badthrow.src" "function Main() returns int { throw 1; }"
 Test-Compile-Fails "badthrow" "badthrow.src" "XSEM0060"
 Write-Src "handler.src" 'function Main() returns int { try { throw InvalidArgument("bad"); } catch (Exception err) { return 1; } }'
-Test-Compile-Fails "handler" "handler.src" "XN48C002F"
+Test-Compile-Run "handler" @("handler.src") 1
+Write-Src "typed.src" 'function Main() returns int { try { throw InvalidArgument("bad"); } catch (FileException err) { return 9; } catch (InvalidArgument err) { return 42; } catch { return 8; } }'
+Test-Compile-Run "typed" @("typed.src") 42
+Write-Src "rethrow.src" 'function Main() returns int { try { try { throw InvalidArgument(); } catch { throw; } } catch (InvalidArgument err) { return 43; } }'
+Test-Compile-Run "rethrow" @("rethrow.src") 43
+Write-Src "crossframe.src" 'function Fail() returns int { throw FileException(); } function Main() returns int { try { return Fail(); } catch (FileException err) { return 44; } }'
+Test-Compile-Run "crossframe" @("crossframe.src") 44
+Write-Src "normaltry.src" 'function Main() returns int { try { return 45; } catch { return 9; } }'
+Test-Compile-Run "normaltry" @("normaltry.src") 45
+Write-Src "miss.src" 'function Main() returns int { try { throw FileException("missing file"); } catch (InvalidArgument err) { return 9; } }'
+Test-Compile-Run "miss" @("miss.src") 70 "Unhandled X exception: x.fileexception: missing file"
+Write-Src "propagate.src" 'function Fail() returns int { throw FileException(); } function Forward() returns int { try { return Fail(); } catch (InvalidArgument err) { return 8; } } function Main() returns int { try { return Forward(); } catch (FileException err) { return 46; } }'
+Test-Compile-Run "propagate" @("propagate.src") 46
+Write-Src "replace.src" 'function Main() returns int { try { try { throw InvalidArgument(); } catch { throw FileException(); } } catch (FileException err) { return 47; } }'
+Test-Compile-Run "replace" @("replace.src") 47
+Write-Src "unsupportedhandler.src" 'function Main() returns int { try { return 1 + 2; } catch { return 8; } }'
+Test-Compile-Fails "unsupportedhandler" "unsupportedhandler.src" "XN48C002F"
 
 Write-Src "narrow.src" "module Narrow; public function Main() returns int { int64 v = 5; return v; }"
 Test-Compile-Fails "narrow" "narrow.src" "XSEM0012"

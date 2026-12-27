@@ -140,6 +140,13 @@ int binding_count(const DropAbiBindingResult& result) {
     return count;
 }
 
+const DropCallBinding& first_binding(const DropAbiBindingResult& result) {
+    for (const auto& function : result.functions)
+        for (const auto& block : function.blocks)
+            if (!block.bindings.empty()) return block.bindings.front();
+    throw std::runtime_error("N19 fixture did not produce a drop binding");
+}
+
 } // namespace
 
 void run_drop_abi_tests(int& passed, int& failed) {
@@ -178,7 +185,7 @@ void run_drop_abi_tests(int& passed, int& failed) {
                     const auto bound = bind_drop_invocations_to_callables(fixture.resolved, {symbol}, options);
                     abi_require(bound.succeeded(), "valid callable symbol must bind successfully");
                     abi_require(binding_count(bound) == 1, "one lowered drop invocation must produce one ABI binding");
-                    const auto& binding = bound.functions.front().blocks.front().bindings.front();
+                    const auto& binding = first_binding(bound);
                     abi_require(binding.symbol_id == symbol.symbol_id, "stable symbol identity must be retained");
                     if (symbol.linkage == DropSymbolLinkage::External)
                         abi_require(binding.linkage_name == symbol.linkage_name, "external linker name must be retained");

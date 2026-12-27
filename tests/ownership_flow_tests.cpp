@@ -74,6 +74,7 @@ const xfrontend::FlowOperation* owner_drop_for(const xfrontend::ControlFlowGraph
     for (auto block = graph.blocks.rbegin(); block != graph.blocks.rend(); ++block) {
         for (auto operation = block->operations.rbegin(); operation != block->operations.rend(); ++operation) {
             if (operation->kind == xfrontend::FlowOperationKind::OwnerDrop &&
+                !operation->unwind_cleanup &&
                 operation->variable_id == id) return &*operation;
         }
     }
@@ -95,7 +96,8 @@ int count_owner_drops(const xfrontend::ControlFlowGraph& graph) {
     int count = 0;
     for (const auto& block : graph.blocks) {
         for (const auto& operation : block.operations) {
-            if (operation.kind == xfrontend::FlowOperationKind::OwnerDrop) ++count;
+            if (operation.kind == xfrontend::FlowOperationKind::OwnerDrop &&
+                !operation.unwind_cleanup) ++count;
         }
     }
     return count;
@@ -298,7 +300,8 @@ void run_ownership_flow_tests(int& passed, int& failed) {
                     std::vector<std::string> drop_names;
                     for (const auto& block : graph.blocks) {
                         for (const auto& operation : block.operations) {
-                            if (operation.kind == FlowOperationKind::OwnerDrop) drop_names.push_back(operation.name);
+                            if (operation.kind == FlowOperationKind::OwnerDrop &&
+                                !operation.unwind_cleanup) drop_names.push_back(operation.name);
                         }
                     }
                     move_require(drop_names.size() == names.size(), "drop list size mismatch");

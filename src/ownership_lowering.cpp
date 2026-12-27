@@ -69,9 +69,7 @@ OwnershipTransferTarget transfer_target(const BasicBlock& block, std::size_t ind
     return OwnershipTransferTarget::ExpressionValue;
 }
 
-} // namespace
-
-OwnershipLoweringResult lower_ownership_cleanup(const ControlFlowResult& control_flow) {
+OwnershipLoweringResult lower_cleanup(const ControlFlowResult& control_flow, bool unwind) {
     OwnershipLoweringResult result;
     if (!control_flow.diagnostics.empty()) {
         result.diagnostics = control_flow.diagnostics;
@@ -103,6 +101,7 @@ OwnershipLoweringResult lower_ownership_cleanup(const ControlFlowResult& control
 
             for (std::size_t index = 0; index < block.operations.size(); ++index) {
                 const FlowOperation& operation = block.operations[index];
+                if (operation.unwind_cleanup != unwind) continue;
                 if (operation.kind != FlowOperationKind::OwnerCreate &&
                     operation.kind != FlowOperationKind::OwnerTransfer &&
                     operation.kind != FlowOperationKind::OwnerReset &&
@@ -184,6 +183,16 @@ OwnershipLoweringResult lower_ownership_cleanup(const ControlFlowResult& control
         if (function_valid) result.functions.push_back(std::move(lowered));
     }
     return result;
+}
+
+}
+
+OwnershipLoweringResult lower_ownership_cleanup(const ControlFlowResult& control_flow) {
+    return lower_cleanup(control_flow, false);
+}
+
+OwnershipLoweringResult lower_unwind_cleanup(const ControlFlowResult& control_flow) {
+    return lower_cleanup(control_flow, true);
 }
 
 } // namespace xfrontend

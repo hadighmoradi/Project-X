@@ -60,7 +60,9 @@ enum class FlowEdgeKind : std::uint8_t {
     ConditionalTrueMerge,
     ConditionalFalseMerge,
     Exceptional,
-    CatchHandler
+    CatchHandler,
+    ExceptionalExit,
+    CleanupLanding
 };
 
 enum class FlowEdgeDomain : std::uint8_t {
@@ -162,6 +164,9 @@ struct FlowOperation {
     bool initialized = false; // Meaningful for Declare.
     FlowVariableId related_variable_id = InvalidFlowVariableId;
     bool conditional = false; // Used by OwnerDrop; drop only when resource is live.
+    // OwnerDrop emitted while unwinding toward a handler or the exceptional
+    // exit. Lexical scope-exit drops leave this false.
+    bool unwind_cleanup = false;
     FlowOwnershipState ownership_before = FlowOwnershipState::Unknown;
     FlowOwnershipState ownership_after = FlowOwnershipState::Unknown;
     // Deterministic identity within one function CFG: (block ID, operation ordinal).
@@ -198,6 +203,7 @@ struct ControlFlowGraph {
     std::vector<FlowControlStatement> control_statements;
     std::vector<FlowEdge> edges;
     std::vector<FlowExpressionControl> expression_controls;
+    FlowBlockId exceptional_exit_block = InvalidFlowBlockId;
 };
 
 struct ControlFlowResult {

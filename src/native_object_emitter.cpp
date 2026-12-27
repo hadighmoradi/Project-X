@@ -214,6 +214,19 @@ NativeObjectEmissionResult emit_native_object_sections(
 
     std::map<std::size_t, const NativeFunctionCodeArtifact*> artifacts_by_index;
     for (const auto& artifact : functions) {
+        if (artifact.win64_exception_handler) {
+            const auto& info = artifact.win64_unwind_info;
+            const auto& target = result.object_file.descriptor;
+            if (target.format != ObjectFileFormat::COFF ||
+                target.architecture != ObjectArchitecture::X86_64 ||
+                target.operating_system != ObjectOperatingSystem::Windows ||
+                info.size() < 4U || info[0] != 1U ||
+                info.size() != 4U + 4U * ((info[2] + 1U) / 2U)) {
+                add_diag(result.diagnostics, "XNOBJ001A",
+                         "Win64 personality requires an unextended aligned AMD64 COFF unwind record");
+                continue;
+            }
+        }
         if (artifact.function_index >= unit.functions.size()) {
             add_diag(result.diagnostics, "XNOBJ0007", "function artifact index is outside the source unit");
             continue;
@@ -340,8 +353,24 @@ NativeObjectEmissionResult emit_native_object_sections(
             xdata.name = ".xdata$X" + suffix;
             xdata.kind = ObjectSectionKind::Metadata;
             xdata.alignment = 4U;
-            xdata.size = artifact.win64_unwind_info.size();
             xdata.contents = artifact.win64_unwind_info;
+            if (artifact.win64_exception_handler) {
+                NativeObjectRelocationInput handler;
+                handler.kind = ObjectRelocationKind::CoffAddr32NB;
+                handler.offset = xdata.contents.size();
+                handler.target_link_name = "__x_eh_personality";
+                handler.target_signature_key = "win64(ptr,ptr,ptr,ptr)->i32";
+                xdata.contents[0] = 0x09U;
+                xdata.contents.resize(handler.offset + (artifact.win64_handler_data.empty() ? 8U : 4U), 0U);
+                for (const auto word : artifact.win64_handler_data) {
+                    for (unsigned shift = 0; shift < 32; shift += 8)
+                        xdata.contents.push_back(static_cast<std::uint8_t>(word >> shift));
+                }
+                if (!append_relocations(result.object_file, xdata.id, {handler}, function_records,
+                                        result.diagnostics, ObjectSymbolKind::Function)) continue;
+            }
+            xdata.size = xdata.contents.size();
+            const auto xdata_size = xdata.size;
             xdata.comdat = true;
             xdata.associative_to_section_id = text_section_id;
             const ObjectSectionId xdata_section_id = xdata.id;
@@ -356,7 +385,7 @@ NativeObjectEmissionResult emit_native_object_sections(
             xdata_symbol.defined = true;
             xdata_symbol.section_id = xdata_section_id;
             xdata_symbol.value = 0U;
-            xdata_symbol.size = artifact.win64_unwind_info.size();
+            xdata_symbol.size = xdata_size;
             result.object_file.symbols.push_back(std::move(xdata_symbol));
 
             ObjectSection pdata;
