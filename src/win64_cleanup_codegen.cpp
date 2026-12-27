@@ -1,4 +1,5 @@
 #include "xfrontend/win64_cleanup_codegen.hpp"
+#include "win64_exception_codegen.hpp"
 
 #include "xfrontend/native_cfg_bridge.hpp"
 #include "xfrontend/native_object_emitter.hpp"
@@ -84,6 +85,56 @@ FunctionDeclaration pad_declaration(const Win64CleanupPad& pad) {
     return declaration;
 }
 
+}
+
+NativeObjectEmissionResult emit_win64_owned_exception_sections(
+    const CompilationUnit& unit,
+    const std::vector<DropRoutineContract>& contracts,
+    const std::vector<DropCallableSymbol>& symbols) {
+    const auto semantic = analyze_semantics(unit);
+    if (!semantic.succeeded()) return {{}, {}, semantic.diagnostics};
+    const auto flow = analyze_control_flow(unit);
+    if (!flow.succeeded()) return {{}, {}, flow.diagnostics};
+    std::vector<Win64OwnerFrame> frames;
+    for (const auto& graph : flow.functions)
+        frames.push_back({graph, std::vector<NativeObjectRelocationInput>(graph.variables.size())});
+    for (const bool unwind : {false, true}) {
+        const auto lowered = unwind ? lower_unwind_cleanup(flow) : lower_ownership_cleanup(flow);
+        const auto resolved = resolve_ownership_drop_contracts(lowered, contracts);
+        const auto bindings = bind_drop_invocations_to_callables(
+            resolved, symbols, DropAbiResolutionOptions{unit.module_name});
+        const auto plans = lower_drop_bindings_to_target_abi(bindings, make_win64_target(), {});
+        if (!plans.succeeded()) return {{}, {}, plans.diagnostics};
+        for (std::size_t index = 0; index < frames.size(); ++index) {
+            const auto& bound = bindings.functions.at(index);
+            const auto& plan = plans.functions.at(index);
+            for (std::size_t block = 0; block < plan.blocks.size(); ++block) {
+                const auto& calls = plan.blocks[block].calls;
+                for (std::size_t ordinal = 0; ordinal < calls.size(); ++ordinal) {
+                    const auto& call = calls[ordinal];
+                    if (call.is_noop || call.guard == OwnershipActionGuard::Never) continue;
+                    const auto& binding = bound.blocks.at(block).bindings.at(ordinal);
+                    if (!supported_destructor(call, binding))
+                        return {{}, {}, {{"XEHCG0002", "Expected a non-throwing external destructor", call.span}}};
+                    auto& target = frames[index].destructors.at(call.variable_id);
+                    target.target_link_name = call.linkage_name;
+                    target.target_signature_key = binding.signature_key;
+                }
+            }
+        }
+    }
+    std::vector<NativeFunctionCodeArtifact> artifacts;
+    std::vector<Diagnostic> diagnostics;
+    for (std::size_t index = 0; index < unit.functions.size(); ++index) {
+        const auto& function = unit.functions[index];
+        if (!function.has_body || !function.body) continue;
+        NativeFunctionCodeArtifact artifact;
+        if (!emit_win64_exception_function(unit, index, artifact, diagnostics, &frames.at(artifacts.size())))
+            return {{}, {}, diagnostics};
+        artifacts.push_back(std::move(artifact));
+    }
+    return emit_native_object_sections(unit, artifacts, {},
+        NativeObjectEmissionOptions{unit.module_name, make_coff_x86_64_object_target()});
 }
 
 Win64CleanupObject compile_win64_cleanup_pads(
