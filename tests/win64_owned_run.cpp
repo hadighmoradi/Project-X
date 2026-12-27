@@ -4,10 +4,23 @@
 extern "C" int owned_caught(int*, int*, int*);
 extern "C" int owned_normal(int*, int*);
 extern "C" int owned_escape(int*, int*);
+extern "C" int owned_probe();
+extern "C" void __x_eh_out_of_memory();
 extern "C" int __x_eh_filter(const EXCEPTION_POINTERS*);
 extern "C" int __x_eh_unhandled();
 
 static int trace = 0;
+static bool fail_last = false;
+
+extern "C" int* __x_unique_int_create(int value) {
+    if (fail_last && value == 3) __x_eh_out_of_memory();
+    return new int(value);
+}
+
+extern "C" void __x_unique_int_drop(int* resource) noexcept {
+    trace = trace * 10 + *resource;
+    delete resource;
+}
 
 extern "C" void drop_device(int* resource) {
     trace = trace * 10 + *resource;
@@ -34,5 +47,10 @@ int main() {
     } __except (__x_eh_filter(GetExceptionInformation())) {
         if (__x_eh_unhandled() != 70 || trace != 12) return 5;
     }
+    trace = 0;
+    if (owned_probe() != 56 || trace != 132) return 6;
+    trace = 0;
+    fail_last = true;
+    if (owned_probe() != 57 || trace != 12) return 7;
     return 0;
 }

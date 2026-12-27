@@ -12,7 +12,8 @@ set(CMAKE_CXX_EXTENSIONS OFF)
 set(XFRONTEND_TEST_INVENTORY_TOTAL 176566)
 
 if(WIN32 AND CMAKE_SIZEOF_VOID_P EQUAL 8)
-    add_library(x_win64_personality STATIC src/win64_personality.cpp src/win64_entry.cpp src/exception_abi.cpp)
+    add_library(x_win64_personality STATIC src/win64_personality.cpp src/win64_entry.cpp
+        src/win64_unique.cpp src/exception_abi.cpp)
     target_include_directories(x_win64_personality PRIVATE include)
 endif()
 
@@ -389,12 +390,13 @@ if(MSVC AND TARGET x_win64_personality AND NOT CMAKE_CROSSCOMPILING)
     add_executable(win64_owned_emit tests/win64_owned_emit.cpp)
     target_link_libraries(win64_owned_emit PRIVATE xfrontend)
     set(owned_object "${CMAKE_CURRENT_BINARY_DIR}/owned_sample.obj")
+    set(automatic_object "${CMAKE_CURRENT_BINARY_DIR}/automatic_sample.obj")
     set(owned_header "${CMAKE_CURRENT_BINARY_DIR}/owned_links.h")
-    add_custom_command(OUTPUT "${owned_object}" "${owned_header}"
-        COMMAND win64_owned_emit "${owned_object}" "${owned_header}"
+    add_custom_command(OUTPUT "${owned_object}" "${owned_header}" "${automatic_object}"
+        COMMAND win64_owned_emit "${owned_object}" "${owned_header}" "${automatic_object}"
         DEPENDS win64_owned_emit VERBATIM)
-    set_source_files_properties("${owned_object}" PROPERTIES EXTERNAL_OBJECT TRUE)
-    add_executable(win64_owned_run tests/win64_owned_run.cpp "${owned_header}" "${owned_object}")
+    set_source_files_properties("${owned_object}" "${automatic_object}" PROPERTIES EXTERNAL_OBJECT TRUE)
+    add_executable(win64_owned_run tests/win64_owned_run.cpp "${owned_header}" "${owned_object}" "${automatic_object}")
     target_include_directories(win64_owned_run PRIVATE "${CMAKE_CURRENT_BINARY_DIR}")
     target_link_libraries(win64_owned_run PRIVATE x_win64_personality ntdll)
     add_dependencies(xfrontend_tests win64_owned_run)

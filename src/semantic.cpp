@@ -1417,6 +1417,20 @@ private:
             return best->info.inferred_return_type.empty() ? "<unknown>" : best->info.inferred_return_type;
         }
 
+        if (callee.kind == ExprKind::Member && fold(callee.text) == "create" &&
+            callee.children.size() == 1 && callee.children.front()->kind == ExprKind::Index) {
+            const auto& parts = callee.children.front()->children;
+            if (parts.size() == 2 && parts[0]->kind == ExprKind::Identifier &&
+                fold(parts[0]->text) == "unique" && !lookup(&scope, parts[0]->text) &&
+                parts[1]->kind == ExprKind::Identifier && fold(parts[1]->text) == "int") {
+                if (argument_types.size() > 1 ||
+                    (!argument_types.empty() && !compatible("int", argument_types.front()))) {
+                    error("XSEM0033", "Unique[int].Create expects an optional int", expression.span);
+                    return "<error>";
+                }
+                return "Unique[int]";
+            }
+        }
         if (callee.kind == ExprKind::Member && is_imported_qualified_callee(callee)) {
             return analyze_imported_call(expression, callee, argument_types);
         }

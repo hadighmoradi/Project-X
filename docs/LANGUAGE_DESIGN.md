@@ -15,7 +15,7 @@ Control-flow analysis conservatively treats calls as potentially throwing. A fai
 
 The front end recognizes `try { ... } catch (InvalidArgument err) { ... } catch { ... }`. Typed handlers run from specific to general, and a catch-all must be last. A catch binding is borrowed and read-only. Use `throw expression;` for an exception value and `throw;` inside a handler to rethrow the current exception. Type checking currently covers the standard exception types.
 
-On Win64, `xc` can now throw and catch standard exceptions in simple parameterless `int` or `void` functions. Typed selection, propagation across calls and rethrow work in native executables. Unhandled exceptions print their type and message to stderr and exit with code `70`. Reading a catch binding and automatically cleaning up local resources are still unsupported in this path. Forms outside the [native subset](WIN64_CLEANUP_PADS.md) report `XN48C002F`.
+On Win64, `xc` can now throw and catch standard exceptions in simple parameterless `int` or `void` functions. Typed selection, propagation across calls and rethrow work in native executables. Unhandled exceptions print their type and message to stderr and exit with code `70`. Local `Unique[int]` owners support `Create`, `Take`, `Reset` and automatic cleanup on scope exit, return and exception. Reading a catch binding remains unsupported. Forms outside the [native subset](WIN64_CLEANUP_PADS.md) report `XN48C002F`.
 
 ## What matters most
 

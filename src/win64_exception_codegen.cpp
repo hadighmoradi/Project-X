@@ -28,6 +28,20 @@ std::uint32_t type_number(const std::string& name) {
     return UINT32_MAX;
 }
 
+}
+
+bool has_unique_local(const Statement& statement) {
+    if (statement.kind == StatementKind::VariableDeclaration &&
+        folded(statement.type_name).rfind("unique[", 0) == 0) return true;
+    for (const auto& child : statement.statements)
+        if (child && has_unique_local(*child)) return true;
+    for (const auto& clause : statement.catches)
+        if (clause.body && has_unique_local(*clause.body)) return true;
+    return statement.else_branch && has_unique_local(*statement.else_branch);
+}
+
+namespace {
+
 struct Emitter {
     const CompilationUnit& unit;
     NativeFunctionCodeArtifact& artifact;
@@ -42,7 +56,7 @@ struct Emitter {
 
     bool save_parameters(const FunctionDeclaration& function) {
         if (function.parameters.empty()) return true;
-        if (!owners || function.parameters.size() > 4) return false;
+        if (!owners || owners->runtime_int || function.parameters.size() > 4) return false;
         for (std::size_t index = 0; index < function.parameters.size(); ++index) {
             const auto& variable = owners->graph.variables.at(index);
             if (!variable.is_parameter || !variable.is_unique_owner ||
@@ -54,6 +68,44 @@ struct Emitter {
             active.push_back(variable.id);
         }
         return true;
+    }
+
+    bool create_local(const Statement& statement) {
+        if (!owners || !owners->runtime_int || folded(statement.type_name) != "unique[int]") return false;
+        for (const auto& local : owners->graph.variables) {
+            if (local.is_parameter || !local.is_unique_owner || local.name != statement.name ||
+                local.declaration_span.start.byte_offset != statement.span.start.byte_offset) continue;
+            if (statement.expressions.empty()) {
+                active.push_back(local.id);
+                return true;
+            }
+            const auto& value = *statement.expressions.front();
+            if (value.kind != ExprKind::Call || value.children.empty() || value.children.size() > 2)
+                return false;
+            const auto& method = *value.children.front();
+            if (method.kind != ExprKind::Member || folded(method.text) != "create" ||
+                method.children.size() != 1) return false;
+            const auto& target = *method.children.front();
+            if (target.kind != ExprKind::Index || target.children.size() != 2 ||
+                target.children[0]->kind != ExprKind::Identifier || folded(target.children[0]->text) != "unique" ||
+                target.children[1]->kind != ExprKind::Identifier || folded(target.children[1]->text) != "int")
+                return false;
+            int initial = 0;
+            if (value.children.size() == 2) {
+                const auto& argument = *value.children[1];
+                if (argument.kind != ExprKind::Literal) return false;
+                const auto* end = argument.text.data() + argument.text.size();
+                const auto parsed = std::from_chars(argument.text.data(), end, initial);
+                if (parsed.ec != std::errc{} || parsed.ptr != end) return false;
+            }
+            code.push_back(0xb9);
+            word(static_cast<std::uint32_t>(initial));
+            call("__x_unique_int_create", "win64(i32)->ptr");
+            code.insert(code.end(), {0x48, 0x89, 0x44, 0x24, slot(local.id)});
+            active.push_back(local.id);
+            return true;
+        }
+        return false;
     }
 
     bool take_local(const Statement& statement) {
@@ -81,15 +133,29 @@ struct Emitter {
         return false;
     }
 
-    void cleanup(std::size_t first) {
-        for (auto end = active.size(); end > first; --end) {
-            const auto id = active[end - 1];
-            const auto& target = owners->destructors[id];
-            if (target.target_link_name.empty()) continue;
-            code.insert(code.end(), {0x31, 0xc9, 0x48, 0x87, 0x4c, 0x24, slot(id),
-                                    0x48, 0x85, 0xc9, 0x74, 0x05});
-            call(target.target_link_name.c_str(), target.target_signature_key.c_str());
+    void drop(FlowVariableId id) {
+        const auto& target = owners->destructors[id];
+        if (target.target_link_name.empty()) return;
+        code.insert(code.end(), {0x31, 0xc9, 0x48, 0x87, 0x4c, 0x24, slot(id),
+                                0x48, 0x85, 0xc9, 0x74, 0x05});
+        call(target.target_link_name.c_str(), target.target_signature_key.c_str());
+    }
+
+    bool reset(const Expression& value) {
+        if (!owners || value.kind != ExprKind::Call || value.children.size() != 1) return false;
+        const auto& method = *value.children.front();
+        if (method.kind != ExprKind::Member || folded(method.text) != "reset" ||
+            method.children.size() != 1 || method.children.front()->kind != ExprKind::Identifier) return false;
+        for (auto current = active.rbegin(); current != active.rend(); ++current) {
+            if (folded(owners->graph.variables[*current].name) != folded(method.children.front()->text)) continue;
+            drop(*current);
+            return true;
         }
+        return false;
+    }
+
+    void cleanup(std::size_t first) {
+        for (auto end = active.size(); end > first; --end) drop(active[end - 1]);
     }
 
     void word(std::uint32_t value) {
@@ -231,14 +297,14 @@ struct Emitter {
         case StatementKind::Block:
             return block(statement, in_handler, active.size());
         case StatementKind::VariableDeclaration:
-            return !in_handler && take_local(statement);
+            return !in_handler && (create_local(statement) || take_local(statement));
         case StatementKind::Try:
             return !in_handler && emit_try(statement);
         case StatementKind::Throw:
             return emit_throw(statement, in_handler);
         case StatementKind::Expression:
             return !in_handler && statement.expressions.size() == 1 &&
-                   invoke(*statement.expressions.front(), false);
+                   (reset(*statement.expressions.front()) || invoke(*statement.expressions.front(), false));
         case StatementKind::Return: {
             if (in_handler) release();
             const auto* value = statement.expressions.empty() ? nullptr : statement.expressions.front().get();

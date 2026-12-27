@@ -255,6 +255,14 @@ Write-Src "replace.src" 'function Main() returns int { try { try { throw Invalid
 Test-Compile-Run "replace" @("replace.src") 47
 Write-Src "unsupportedhandler.src" 'function Main() returns int { try { return 1 + 2; } catch { return 8; } }'
 Test-Compile-Fails "unsupportedhandler" "unsupportedhandler.src" "XN48C002F"
+Write-Src "ownedint.src" 'function Main() returns int { try { Unique[int] first = Unique[int].Create(17); Unique[int] second = first.Take(); second.Reset(); throw InvalidArgument(); } catch { return 53; } }'
+Test-Compile-Run "ownedint" @("ownedint.src") 53
+Write-Src "ownednormal.src" 'function Plain() returns int { return 27 + 27; } function Main() returns int { Unique[int] first = Unique[int].Create(); return Plain(); }'
+Test-Compile-Run "ownednormal" @("ownednormal.src") 54
+Write-Src "ownedbad.src" 'function Main() returns int { Unique[int] owner = Unique[int].Create("bad"); return 0; }'
+Test-Compile-Fails "ownedbad" "ownedbad.src" "XSEM0033"
+Write-Src "ownedescape.src" 'function Fail() returns int { Unique[int] value = Unique[int].Create(22); throw FileException(); } function Main() returns int { try { return Fail(); } catch (FileException err) { return 55; } }'
+Test-Compile-Run "ownedescape" @("ownedescape.src") 55
 
 Write-Src "narrow.src" "module Narrow; public function Main() returns int { int64 v = 5; return v; }"
 Test-Compile-Fails "narrow" "narrow.src" "XSEM0012"

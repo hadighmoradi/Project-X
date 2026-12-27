@@ -5882,6 +5882,18 @@ X64CodegenResult compile_x64_coff_object(const CompilationUnit& unit, X64Codegen
         add_diag(result.diagnostics, "XN86C0002", "frontend CFG function count does not match source function bodies");
         return result;
     }
+    ControlFlowResult owner_flow;
+    std::vector<Win64OwnerFrame> owner_frames;
+    if (std::any_of(unit.functions.begin(), unit.functions.end(), [](const auto& function) {
+            return function.body && has_unique_local(*function.body);
+        })) {
+        owner_flow = analyze_control_flow(unit);
+        if (!owner_flow.succeeded()) {
+            result.diagnostics = owner_flow.diagnostics;
+            return result;
+        }
+        if (!bind_win64_runtime_owners(unit, owner_flow, owner_frames, result.diagnostics)) return result;
+    }
     std::vector<NativeRegisterFlowAllocationResult> flow_allocations;
     flow_allocations.reserve(native_flow.functions.size());
     for (const auto& function : native_flow.functions) {
@@ -5900,9 +5912,11 @@ X64CodegenResult compile_x64_coff_object(const CompilationUnit& unit, X64Codegen
     for (std::size_t index = 0U; index < unit.functions.size(); ++index) {
         if (!unit.functions[index].has_body || !unit.functions[index].body) continue;
         NativeFunctionCodeArtifact artifact;
-        if (has_exception_statement(*unit.functions[index].body)) {
+        const bool owned = !owner_frames.empty() && has_unique_local(*unit.functions[index].body);
+        if (owned || has_exception_statement(*unit.functions[index].body)) {
+            const auto* frame = owned ? &owner_frames.at(flow_function_index) : nullptr;
             ++flow_function_index;
-            if (emit_win64_exception_function(unit, index, artifact, result.diagnostics)) {
+            if (emit_win64_exception_function(unit, index, artifact, result.diagnostics, frame)) {
                 ++result.stats.win64_unwind_records_emitted;
                 artifacts.push_back(std::move(artifact));
             }

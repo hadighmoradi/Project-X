@@ -355,7 +355,8 @@ ObjectLinkPlanResult build_object_link_plan(const ObjectFileDescriptor& target,
     const auto deferred = [&](const std::string& name) {
         return options.defer_win64_eh_runtime &&
             (name == "__x_eh_personality" || name == "__x_eh_throw" ||
-             name == "__x_eh_rethrow" || name == "__x_eh_release");
+             name == "__x_eh_rethrow" || name == "__x_eh_release" ||
+             name == "__x_unique_int_create" || name == "__x_unique_int_drop");
     };
     for (const auto& item : selected) {
         for (const auto& symbol : item.object->symbols) {

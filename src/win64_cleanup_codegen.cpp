@@ -87,15 +87,12 @@ FunctionDeclaration pad_declaration(const Win64CleanupPad& pad) {
 
 }
 
-NativeObjectEmissionResult emit_win64_owned_exception_sections(
+static std::vector<Diagnostic> bind_owner_frames(
     const CompilationUnit& unit,
+    const ControlFlowResult& flow,
     const std::vector<DropRoutineContract>& contracts,
-    const std::vector<DropCallableSymbol>& symbols) {
-    const auto semantic = analyze_semantics(unit);
-    if (!semantic.succeeded()) return {{}, {}, semantic.diagnostics};
-    const auto flow = analyze_control_flow(unit);
-    if (!flow.succeeded()) return {{}, {}, flow.diagnostics};
-    std::vector<Win64OwnerFrame> frames;
+    const std::vector<DropCallableSymbol>& symbols,
+    std::vector<Win64OwnerFrame>& frames) {
     for (const auto& graph : flow.functions)
         frames.push_back({graph, std::vector<NativeObjectRelocationInput>(graph.variables.size())});
     for (const bool unwind : {false, true}) {
@@ -104,7 +101,7 @@ NativeObjectEmissionResult emit_win64_owned_exception_sections(
         const auto bindings = bind_drop_invocations_to_callables(
             resolved, symbols, DropAbiResolutionOptions{unit.module_name});
         const auto plans = lower_drop_bindings_to_target_abi(bindings, make_win64_target(), {});
-        if (!plans.succeeded()) return {{}, {}, plans.diagnostics};
+        if (!plans.succeeded()) return plans.diagnostics;
         for (std::size_t index = 0; index < frames.size(); ++index) {
             const auto& bound = bindings.functions.at(index);
             const auto& plan = plans.functions.at(index);
@@ -115,7 +112,7 @@ NativeObjectEmissionResult emit_win64_owned_exception_sections(
                     if (call.is_noop || call.guard == OwnershipActionGuard::Never) continue;
                     const auto& binding = bound.blocks.at(block).bindings.at(ordinal);
                     if (!supported_destructor(call, binding))
-                        return {{}, {}, {{"XEHCG0002", "Expected a non-throwing external destructor", call.span}}};
+                        return {{"XEHCG0002", "Expected a non-throwing external destructor", call.span}};
                     auto& target = frames[index].destructors.at(call.variable_id);
                     target.target_link_name = call.linkage_name;
                     target.target_signature_key = binding.signature_key;
@@ -123,8 +120,34 @@ NativeObjectEmissionResult emit_win64_owned_exception_sections(
             }
         }
     }
+    return {};
+}
+
+bool bind_win64_runtime_owners(const CompilationUnit& unit, const ControlFlowResult& flow,
+    std::vector<Win64OwnerFrame>& frames, std::vector<Diagnostic>& diagnostics) {
+    DropCallableSymbol symbol;
+    symbol.linkage = DropSymbolLinkage::External;
+    symbol.name = "Destroy";
+    symbol.symbol_id = symbol.linkage_name = "__x_unique_int_drop";
+    symbol.receiver_type = symbol.resource_type = "int";
+    diagnostics = bind_owner_frames(unit, flow, {{"int", DropRoutineKind::Destructor, "Destroy"}},
+                                    {symbol}, frames);
+    for (auto& frame : frames) frame.runtime_int = true;
+    return diagnostics.empty();
+}
+
+NativeObjectEmissionResult emit_win64_owned_exception_sections(
+    const CompilationUnit& unit,
+    const std::vector<DropRoutineContract>& contracts,
+    const std::vector<DropCallableSymbol>& symbols) {
+    const auto semantic = analyze_semantics(unit);
+    if (!semantic.succeeded()) return {{}, {}, semantic.diagnostics};
+    const auto flow = analyze_control_flow(unit);
+    if (!flow.succeeded()) return {{}, {}, flow.diagnostics};
+    std::vector<Win64OwnerFrame> frames;
+    auto diagnostics = bind_owner_frames(unit, flow, contracts, symbols, frames);
+    if (!diagnostics.empty()) return {{}, {}, diagnostics};
     std::vector<NativeFunctionCodeArtifact> artifacts;
-    std::vector<Diagnostic> diagnostics;
     for (std::size_t index = 0; index < unit.functions.size(); ++index) {
         const auto& function = unit.functions[index];
         if (!function.has_body || !function.body) continue;

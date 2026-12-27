@@ -29,17 +29,22 @@ extern "C" void __x_eh_release(xfrontend::ExceptionObject* object) {
     }
 }
 
+extern "C" void __x_eh_out_of_memory() {
+    ExceptionEmergencyStorage storage;
+    initialize_emergency_out_of_memory(storage);
+    emergency.header = read_exception_object_header(storage.bytes);
+    emergency.message = read_exception_message(storage.bytes);
+    raise_object(&emergency);
+}
+
 extern "C" void __x_eh_throw(unsigned type, const char* message, unsigned length) {
     using namespace xfrontend;
     const auto* descriptor = standard_exception_descriptor(static_cast<ExceptionStandardType>(type));
     if (!descriptor) RaiseFailFastException(nullptr, nullptr, 0);
     auto* object = new (std::nothrow) ExceptionObject{};
     if (!object) {
-        ExceptionEmergencyStorage storage;
-        initialize_emergency_out_of_memory(storage);
-        emergency.header = read_exception_object_header(storage.bytes);
-        emergency.message = read_exception_message(storage.bytes);
-        object = &emergency;
+        __x_eh_out_of_memory();
+        return;
     } else {
         object->header = {descriptor->type_id, descriptor, kExceptionFlagBorrowedMessage,
                           sizeof(ExceptionMessage), 0};

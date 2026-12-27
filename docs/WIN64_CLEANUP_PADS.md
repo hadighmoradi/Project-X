@@ -10,13 +10,28 @@ function Main() returns int {
 }
 ```
 
-The native exception path accepts parameterless functions returning `int` or `void`. It supports nested protected blocks, standard exception constructors with no arguments or a plain string literal without escapes, ordered typed handlers, catch-all, rethrow, simple returns and direct parameterless calls in the same module. Reading the catch binding, a nested try inside a handler, general expressions and local resource ownership are outside this subset. Unsupported native forms report `XN48C002F`.
+The native exception path accepts parameterless functions returning `int` or `void`. It supports nested protected blocks, standard exception constructors with no arguments or a plain string literal without escapes, ordered typed handlers, catch-all, rethrow, simple returns and direct parameterless calls in the same module. Reading the catch binding, a nested try inside a handler, general expressions and local owners other than `Unique[int]` are outside this subset. Unsupported native forms report `XN48C002F`.
 
 An unhandled X exception writes its canonical type and optional message to stderr and exits with code 70. The entry filter only handles the pending X exception on the current thread. Numeric traps and foreign exceptions are not converted to X exceptions.
 
+## Local integer owners in xc
+
+```x
+function Main() returns int {
+    try {
+        Unique[int] first = Unique[int].Create(17);
+        Unique[int] second = first.Take();
+        second.Reset();
+        throw InvalidArgument();
+    } catch { return 53; }
+}
+```
+
+Compile with the same command as above. An uninitialized handle starts empty. `Create()` allocates a zero-initialized integer; the one-argument form accepts a nonnegative decimal int literal. A failed allocation raises the emergency `OutOfMemory` exception. `Take()` clears the source, and `Reset()` releases the current resource. Automatic cleanup skips empty slots and runs in reverse declaration order. Use explicit local declarations in parameterless functions outside catch bodies.
+
 ## Owned frames with explicit destructor bindings
 
-Use `emit_win64_owned_exception_sections(unit, contracts, symbols)` when the host supplies ownership contracts and external non-throwing destructors. Serialize the result with `write_binary_object` and link it with the host, the Win64 runtime and ntdll. This is a compiler API; the command-line driver does not yet discover destructor contracts from source.
+Use `emit_win64_owned_exception_sections(unit, contracts, symbols)` when the host supplies ownership contracts and external non-throwing destructors. Serialize the result with `write_binary_object` and link it with the host, the Win64 runtime and ntdll. The driver automatically binds the built-in `Unique[int]` contract. Other resources still require the host API.
 
 The entry point can take up to four `take Unique[T]` parameters as resource pointers in the Win64 argument registers. A null pointer denotes an empty owner. The current frame accommodates nine flow variables including parameters and catch bindings. Local declarations such as `Unique[Device] local = first.Take();` transfer the pointer and clear the original slot. Declarations within handlers and calls taking owner arguments from X code are still unsupported.
 
