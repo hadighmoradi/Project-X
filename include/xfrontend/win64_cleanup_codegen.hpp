@@ -2,6 +2,7 @@
 
 #include "xfrontend/binary_object.hpp"
 #include "xfrontend/drop_abi.hpp"
+#include "xfrontend/native_object_emitter.hpp"
 
 namespace xfrontend {
 
@@ -22,6 +23,11 @@ struct Win64CleanupObject {
 };
 
 Win64CleanupObject compile_win64_cleanup_pads(
+    const CompilationUnit& unit,
+    const std::vector<DropRoutineContract>& contracts,
+    const std::vector<DropCallableSymbol>& symbols);
+
+NativeObjectEmissionResult emit_win64_owned_exception_sections(
     const CompilationUnit& unit,
     const std::vector<DropRoutineContract>& contracts,
     const std::vector<DropCallableSymbol>& symbols);
