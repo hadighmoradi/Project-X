@@ -32,6 +32,65 @@ struct Emitter {
     const CompilationUnit& unit;
     NativeFunctionCodeArtifact& artifact;
     std::vector<std::uint8_t>& code;
+    const Win64OwnerFrame* owners;
+    std::uint8_t frame_size;
+    std::vector<FlowVariableId> active;
+
+    static std::uint8_t slot(FlowVariableId id) {
+        return static_cast<std::uint8_t>(48 + 8 * id);
+    }
+
+    bool save_parameters(const FunctionDeclaration& function) {
+        if (function.parameters.empty()) return true;
+        if (!owners || function.parameters.size() > 4) return false;
+        for (std::size_t index = 0; index < function.parameters.size(); ++index) {
+            const auto& variable = owners->graph.variables.at(index);
+            if (!variable.is_parameter || !variable.is_unique_owner ||
+                folded(variable.passing_mode) != "take" || function.parameters[index].default_value)
+                return false;
+            constexpr std::uint8_t registers[] = {0x4c, 0x54, 0x44, 0x4c};
+            code.push_back(index < 2 ? 0x48 : 0x4c);
+            code.insert(code.end(), {0x89, registers[index], 0x24, slot(variable.id)});
+            active.push_back(variable.id);
+        }
+        return true;
+    }
+
+    bool take_local(const Statement& statement) {
+        if (!owners || statement.expressions.size() != 1) return false;
+        const auto& value = *statement.expressions.front();
+        if (value.kind != ExprKind::Call || value.children.size() != 1) return false;
+        const auto& method = *value.children.front();
+        if (method.kind != ExprKind::Member || folded(method.text) != "take" ||
+            method.children.size() != 1 || method.children.front()->kind != ExprKind::Identifier)
+            return false;
+        const auto name = folded(method.children.front()->text);
+        for (const auto& local : owners->graph.variables) {
+            if (local.is_parameter || !local.is_unique_owner || local.name != statement.name ||
+                local.declaration_span.start.byte_offset != statement.span.start.byte_offset) continue;
+            for (auto current = active.rbegin(); current != active.rend(); ++current) {
+                const auto& source = owners->graph.variables[*current];
+                if (folded(source.name) != name) continue;
+                if (folded(source.type_name) != folded(local.type_name)) return false;
+                code.insert(code.end(), {0x31, 0xc0, 0x48, 0x87, 0x44, 0x24, slot(source.id),
+                                        0x48, 0x89, 0x44, 0x24, slot(local.id)});
+                active.push_back(local.id);
+                return true;
+            }
+        }
+        return false;
+    }
+
+    void cleanup(std::size_t first) {
+        for (auto end = active.size(); end > first; --end) {
+            const auto id = active[end - 1];
+            const auto& target = owners->destructors[id];
+            if (target.target_link_name.empty()) continue;
+            code.insert(code.end(), {0x31, 0xc9, 0x48, 0x87, 0x4c, 0x24, slot(id),
+                                    0x48, 0x85, 0xc9, 0x74, 0x05});
+            call(target.target_link_name.c_str(), target.target_signature_key.c_str());
+        }
+    }
 
     void word(std::uint32_t value) {
         for (unsigned shift = 0; shift < 32; shift += 8)
@@ -115,6 +174,37 @@ struct Emitter {
         word(0);
     }
 
+    bool patch_exits(const std::vector<std::size_t>& exits) {
+        for (const auto offset : exits) {
+            const auto distance = code.size() - offset - 4U;
+            if (distance > INT32_MAX) return false;
+            for (unsigned index = 0; index < 4; ++index)
+                code[offset + index] = static_cast<std::uint8_t>(distance >> (index * 8U));
+        }
+        return true;
+    }
+
+    bool block(const Statement& statement, bool in_handler, std::size_t first) {
+        const auto begin = static_cast<std::uint32_t>(code.size());
+        for (const auto& child : statement.statements)
+            if (!child || !emit(*child, in_handler)) return false;
+        if (first == active.size()) return true;
+        const auto end = static_cast<std::uint32_t>(code.size());
+        cleanup(first);
+        std::vector<std::size_t> exits;
+        jump(exits);
+        auto& data = artifact.win64_handler_data;
+        data.insert(data.end(), {begin, end, UINT32_MAX, static_cast<std::uint32_t>(code.size())});
+        ++data[1];
+        code.insert(code.end(), {0x48, 0x89, 0x44, 0x24, 0x20});
+        cleanup(first);
+        code.insert(code.end(), {0x48, 0x8b, 0x4c, 0x24, 0x20});
+        call("__x_eh_rethrow", "win64(ptr)->noreturn");
+        code.insert(code.end(), {0x0f, 0x0b});
+        active.resize(first);
+        return patch_exits(exits);
+    }
+
     bool emit_try(const Statement& statement) {
         const auto begin = static_cast<std::uint32_t>(code.size());
         for (const auto& body : statement.statements)
@@ -133,21 +223,15 @@ struct Emitter {
             release();
             jump(exits);
         }
-        for (const auto offset : exits) {
-            const auto distance = code.size() - offset - 4U;
-            if (distance > INT32_MAX) return false;
-            for (unsigned index = 0; index < 4; ++index)
-                code[offset + index] = static_cast<std::uint8_t>(distance >> (index * 8U));
-        }
-        return true;
+        return patch_exits(exits);
     }
 
     bool emit(const Statement& statement, bool in_handler) {
         switch (statement.kind) {
         case StatementKind::Block:
-            for (const auto& child : statement.statements)
-                if (!child || !emit(*child, in_handler)) return false;
-            return true;
+            return block(statement, in_handler, active.size());
+        case StatementKind::VariableDeclaration:
+            return !in_handler && take_local(statement);
         case StatementKind::Try:
             return !in_handler && emit_try(statement);
         case StatementKind::Throw:
@@ -171,7 +255,12 @@ struct Emitter {
                 code.push_back(0xb8);
                 word(static_cast<std::uint32_t>(number));
             }
-            code.insert(code.end(), {0x48, 0x83, 0xc4, 0x28, 0xc3});
+            if (!active.empty()) {
+                code.insert(code.end(), {0x89, 0x44, 0x24, 0x28});
+                cleanup(0);
+                code.insert(code.end(), {0x8b, 0x44, 0x24, 0x28});
+            }
+            code.insert(code.end(), {0x48, 0x83, 0xc4, frame_size, 0xc3});
             return true;
         }
         default: return false;
@@ -182,24 +271,39 @@ struct Emitter {
 }
 
 bool emit_win64_exception_function(const CompilationUnit& unit, std::size_t index,
-    NativeFunctionCodeArtifact& artifact, std::vector<Diagnostic>& diagnostics) {
+    NativeFunctionCodeArtifact& artifact, std::vector<Diagnostic>& diagnostics,
+    const Win64OwnerFrame* owners) {
     const auto& function = unit.functions[index];
     artifact.function_index = index;
-    artifact.code = {0x48, 0x83, 0xec, 0x28};
+    const auto count = owners ? owners->graph.variables.size() : 0U;
+    if (count > 9U) {
+        diagnostics.push_back({"XN48C002F", "Owner frame exceeds nine variable slots", function.span});
+        return false;
+    }
+    const auto frame_size = static_cast<std::uint8_t>(count ? 56 + (count / 2) * 16 : 40);
+    artifact.code = {0x48, 0x83, 0xec, frame_size};
     artifact.win64_handler_data = {0x31484558U, 0U};
-    Emitter emitter{unit, artifact, artifact.code};
+    Emitter emitter{unit, artifact, artifact.code, owners, frame_size, {}};
+    if (owners) {
+        for (const auto& variable : owners->graph.variables) {
+            if (variable.is_unique_owner && !variable.is_parameter)
+                artifact.code.insert(artifact.code.end(),
+                    {0x48, 0xc7, 0x44, 0x24, Emitter::slot(variable.id), 0, 0, 0, 0});
+        }
+    }
     const auto type = folded(function.return_type);
-    if (!function.parameters.empty() || !function.generic_parameters.empty() ||
+    if (!emitter.save_parameters(function) || !function.generic_parameters.empty() ||
         (type != "int" && type != "void" && !type.empty()) ||
-        !emitter.emit(*function.body, false) || artifact.code.size() > INT32_MAX) {
+        function.body->kind != StatementKind::Block ||
+        !emitter.block(*function.body, false, 0) || artifact.code.size() > INT32_MAX) {
         diagnostics.push_back({"XN48C002F", "Unsupported statement or signature in native exception function",
                                function.span});
         return false;
     }
-    artifact.code.insert(artifact.code.end(), {0x31, 0xc0, 0x48, 0x83, 0xc4, 0x28, 0xc3});
+    artifact.code.insert(artifact.code.end(), {0x31, 0xc0, 0x48, 0x83, 0xc4, frame_size, 0xc3});
     artifact.win64_exception_handler = true;
     const auto plan = build_win64_prologue_unwind_plan(0, artifact.code.size(), 4, 0, 0,
-        {Win64PrologueAction{Win64PrologueAction::Kind::AllocateStack, 4, 0, 0, 40}});
+        {Win64PrologueAction{Win64PrologueAction::Kind::AllocateStack, 4, 0, 0, frame_size}});
     if (!plan.succeeded()) {
         diagnostics.insert(diagnostics.end(), plan.diagnostics.begin(), plan.diagnostics.end());
         return false;

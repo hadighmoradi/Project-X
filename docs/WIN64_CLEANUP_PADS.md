@@ -14,6 +14,14 @@ The native exception path accepts parameterless functions returning `int` or `vo
 
 An unhandled X exception writes its canonical type and optional message to stderr and exits with code 70. The entry filter only handles the pending X exception on the current thread. Numeric traps and foreign exceptions are not converted to X exceptions.
 
+## Owned frames with explicit destructor bindings
+
+Use `emit_win64_owned_exception_sections(unit, contracts, symbols)` when the host supplies ownership contracts and external non-throwing destructors. Serialize the result with `write_binary_object` and link it with the host, the Win64 runtime and ntdll. This is a compiler API; the command-line driver does not yet discover destructor contracts from source.
+
+The entry point can take up to four `take Unique[T]` parameters as resource pointers in the Win64 argument registers. A null pointer denotes an empty owner. The current frame accommodates nine flow variables including parameters and catch bindings. Local declarations such as `Unique[Device] local = first.Take();` transfer the pointer and clear the original slot. Declarations within handlers and calls taking owner arguments from X code are still unsupported.
+
+Each protected scope has a cleanup target ahead of its enclosing handlers. On an X exception it clears live slots in reverse order, calls their destructors, then rethrows the same object outside that scope. Ordinary scope exit and return also clear the slots; return values survive destructor calls. See `tests/win64_owned_emit.cpp` and `tests/win64_owned_run.cpp` for a linked executable example. Run `ctest -C Release -R win64_owned_cleanup --output-on-failure` in the MSVC x64 build directory.
+
 ## Separate cleanup objects
 
 `compile_win64_cleanup_pads(unit, contracts, symbols)` emits an AMD64 COFF companion object. The returned pad records identify the source function index, throwing block, destination block, external pad name and ordered owner IDs. The native exception path does not yet call these pads.
